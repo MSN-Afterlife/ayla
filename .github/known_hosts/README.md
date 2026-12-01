@@ -1,5 +1,5 @@
-# OVH host-key pinning
+# SSH host-key pinning
 
-Before enabling either deployment workflow, obtain the OVH SSH host public key or fingerprint through a previously verified out-of-band channel. Review it, then add the resulting OpenSSH known_hosts entry as `.github/known_hosts/ovh`.
+Both deployment workflows use `.github/known_hosts/contabo` to verify the Contabo SSH server. When rotating the host key, verify its fingerprint through a trusted administrative session before changing this file.
 
-The workflows intentionally fail if that file is absent. They use `StrictHostKeyChecking` defaults and never run `ssh-keyscan` during deployment.
+The `production` and `staging` GitHub environments each define `CONTABO_DEPLOY_HOST`, `CONTABO_DEPLOY_USER` and `CONTABO_DEPLOY_PORT`, plus their own `CONTABO_DEPLOY_SSH_KEY` secret. Each public key uses a forced SSH command for its environment on the VPS. That command accepts the revision archive on standard input and calls the installed Ayla deployment script.

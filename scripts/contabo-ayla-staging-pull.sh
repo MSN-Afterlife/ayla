@@ -4,6 +4,9 @@ umask 077
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 repo=https://github.com/MSN-Afterlife/ayla.git
 state=/var/lib/contabo-ayla-staging-pull
+# Keep BuildKit client metadata inside StateDirectory with ProtectHome enabled.
+export DOCKER_CONFIG="$state/docker"
+install -d -m 0700 "$DOCKER_CONFIG"
 over=/opt/ayla/staging/contabo-bot.override.yml
 helper=/usr/local/sbin/ayla-contabo-compose
 lock=/opt/ayla/locks/staging.lock
@@ -13,7 +16,7 @@ test -f "$over" && test ! -L "$over"
 test -f "$lock" && test ! -L "$lock"
 # Share the existing staging coordination lock. Never acquire the production lock.
 exec 9<>"$lock"
-flock -n 9 || exit 0
+flock -w 15 9 || { echo 'Staging lock busy; next scheduled check will retry'; exit 0; }
 sha=$(timeout 20 git ls-remote --exit-code "$repo" refs/heads/develop | awk '$2=="refs/heads/develop"{print $1}')
 [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
 [[ "$(cat "$state/applied" 2>/dev/null || true)" != "$sha" ]] || exit 0

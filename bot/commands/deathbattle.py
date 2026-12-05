@@ -3,13 +3,6 @@ import random
 import discord
 from discord.ext import commands
 
-intents = discord.Intents.default()
-intents.message_content = True
-
-bot = commands.Bot(
-    intents=intents
-)
-
 habilidades = {
     "bola_de_fogo": {
         "nome": "Bola de Fogo",
@@ -178,7 +171,7 @@ def encontrar_habilidade(nome):
     return None
 
 
-async def esperar_ataque(usuario, mana_atual, moveset):
+async def esperar_ataque(bot, usuario, mana_atual, moveset):
     await usuario.send(
         "# Seu turno\n Se quiser usar um ataquem, digite o nome dele\n Se quiser socar seu oponente, digite soco\n Se quiser se proteger, digite proteger\n Se quiser usar sua **ultimate** (disponível apenas depois de 3 turnos), digite ultimate."
     )
@@ -254,7 +247,7 @@ async def verificar_ult(usuario, turno, ultimate, pronta, usada):
     return pronta
 
 
-@bot.command(name="deathbattle")
+@commands.command(name="deathbattle")
 async def deathbattle(ctx, inimigo: discord.Member):
     if inimigo.bot:
         await ctx.send("Você não pode desafiar um bot.")
@@ -509,7 +502,7 @@ async def deathbattle(ctx, inimigo: discord.Member):
 
             # Escolha e validação: uma ação inválida não consome o turno.
             while True:
-                ataque = await esperar_ataque(atacante, dados["mana"], dados["moveset"])
+                ataque = await esperar_ataque(ctx.bot, atacante, dados["mana"], dados["moveset"])
                 if ataque != "ultimate":
                     break
                 if dados["ultimate"] == "reviver":
@@ -594,6 +587,4 @@ async def deathbattle(ctx, inimigo: discord.Member):
 
 
 def setup_deathbattle_commands(target_bot: commands.Bot) -> None:
-    global bot
-    bot = target_bot
-    target_bot.add_command(deathbattle)
+    target_bot.add_command(deathbattle.copy())

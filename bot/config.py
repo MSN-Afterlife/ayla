@@ -103,6 +103,9 @@ class Settings:
     lastfm_database_path: str = "data/lastfm.sqlite3"
     lastfm_timeout_seconds: float = 10
     environment: str = "production"
+    chat_v2_enabled: bool = False
+    chat_v2_channel_ids: frozenset[int] = frozenset()
+    chat_v2_model: str | None = None
 
 
 def load_settings() -> Settings:
@@ -115,6 +118,12 @@ def load_settings() -> Settings:
     return Settings(
         discord_token=token,
         environment=os.getenv("AYLA_ENV", "production").strip().lower(),
+        chat_v2_enabled=os.getenv("CHAT_V2_ENABLED", "false").strip().lower() == "true",
+        chat_v2_channel_ids=frozenset(
+            int(value) for raw in os.getenv("CHAT_V2_CHANNEL_IDS", "").split(",")
+            if (value := raw.strip()).isascii() and value.isdigit() and 0 < len(value) <= 20
+        ),
+        chat_v2_model=os.getenv("CHAT_V2_MODEL") or None,
         command_prefix=os.getenv("COMMAND_PREFIX", "a!"),
         character_file=os.getenv("CHARACTER_FILE", "bot/characters/default.json"),
         memory_limit=int(os.getenv("MEMORY_LIMIT", "12")),

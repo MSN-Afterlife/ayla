@@ -22,6 +22,15 @@ class ClientCommandRegistrationTests(unittest.TestCase):
             openai_api_key="test-openai-key",
         )
 
+    def test_deathbattle_registers_for_each_bot_independently(self):
+        with tempfile.TemporaryDirectory() as directory:
+            settings = self._settings(directory)
+            one = create_bot(settings)
+            two = create_bot(settings)
+        self.assertIsNotNone(one.get_command("deathbattle"))
+        self.assertIsNotNone(two.get_command("deathbattle"))
+        self.assertIsNot(one.get_command("deathbattle"), two.get_command("deathbattle"))
+
     def test_statusayla_prefix_and_slash_group_are_registered(self):
         with tempfile.TemporaryDirectory() as directory:
             bot = create_bot(self._settings(directory))

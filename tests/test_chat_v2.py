@@ -1,0 +1,112 @@
+import asyncio
+import json
+from collections import Counter
+from dataclasses import replace
+from types import SimpleNamespace
+from unittest import IsolatedAsyncioTestCase, TestCase
+from unittest.mock import AsyncMock, Mock, patch
+
+import discord
+
+from bot.config import Settings
+from bot.conversation.engine import Decision, Engine, Turn, can_consider
+from bot.conversation.provider import OpenAIResponses
+from bot.events.messages import _v2_available, setup_message_events
+from evals.chatbot import load_cases
+
+
+class PolicyTests(TestCase):
+    def test_hand_authored_fixtures(self):
+        cases = load_cases()
+        self.assertEqual(len(cases), 100)
+        self.assertEqual(len({row[4] for row in cases}), 100)
+        self.assertGreaterEqual(min(Counter(row[1] for row in cases).values()), 10)
+        for key, _, action, event, text, _ in cases:
+            with self.subTest(key=key):
+                t = Turn("p1", text, directed=event in {"mention", "reply_to_bot"},
+                         others_reply=event == "third_party_reply")
+                self.assertEqual(can_consider(t), action != "ignore")
+
+    def test_prod_always_disabled(self):
+        s = Settings(discord_token="fixture", chat_v2_enabled=True,
+                     chat_v2_channel_ids=frozenset({12}), openai_api_key="fixture")
+        self.assertFalse(_v2_available(s))
+        self.assertTrue(_v2_available(replace(s, environment="staging")))
+        self.assertFalse(_v2_available(replace(s, environment="staging", chat_v2_channel_ids=frozenset())))
+
+
+class EngineTests(IsolatedAsyncioTestCase):
+    async def test_ignores_ambient_but_keeps_local_context_and_roles(self):
+        generator = SimpleNamespace(generate=AsyncMock(return_value=Decision("reply", "lagou, né?")))
+        engine = Engine(generator)
+        self.assertEqual(await engine.respond(1, Turn("p2", "caiu o server", others_reply=True)),
+                         Decision("ignore"))
+        generator.generate.assert_not_awaited()
+        await engine.respond(1, Turn("p1", "voltou?", directed=True))
+        await engine.respond(1, Turn("p1", "e agora?", directed=True))
+        first = generator.generate.await_args_list[0].args[0]
+        self.assertEqual([m["role"] for m in first], ["developer", "user", "user"])
+        self.assertEqual(json.loads(first[1]["content"])["texto"], "caiu o server")
+        last = generator.generate.await_args.args[0]
+        self.assertIn("assistant", [m["role"] for m in last])
+        await engine.respond(2, Turn("p1", "oi", directed=True))
+        self.assertNotIn("caiu o server", str(generator.generate.await_args.args))
+
+    async def test_sanitizes_mentions_and_uses_a_bounded_regeneration(self):
+        repeats = Decision("reply", "Ayla: <@123> @everyone eu juro que a ponte saiu voando")
+        generator = SimpleNamespace(generate=AsyncMock(side_effect=[
+            repeats, repeats, Decision("reply", "foi quase um lançamento espacial"),
+        ]))
+        e = Engine(generator)
+        t = Turn("p1", "e a ponte?", directed=True)
+        self.assertEqual((await e.respond(1, t)).text, "eu juro que a ponte saiu voando")
+        self.assertEqual((await e.respond(1, t)).text, "foi quase um lançamento espacial")
+        self.assertEqual(generator.generate.await_count, 3)
+
+    async def test_timeout_clears_channel_lock(self):
+        async def delayed(*_):
+            await asyncio.sleep(.1)
+        generator = SimpleNamespace(generate=AsyncMock(side_effect=delayed))
+        e = Engine(generator, timeout=.005)
+        t = Turn("p", "oi", directed=True)
+        with self.assertRaises(TimeoutError):
+            await e.respond(1, t)
+        generator.generate.side_effect = None
+        generator.generate.return_value = Decision("react", emoji="💙")
+        self.assertEqual((await e.respond(1, t)).action, "react")
+
+    async def test_provider_stateless_json_schema(self):
+        reply = SimpleNamespace(status="completed", output_text='{"action":"reply","text":"suave","emoji":""}')
+        client = SimpleNamespace(responses=SimpleNamespace(create=AsyncMock(return_value=reply)))
+        self.assertEqual(await OpenAIResponses(client, "fixture").generate([]), Decision("reply", "suave"))
+        kwargs = client.responses.create.await_args.kwargs
+        self.assertFalse(kwargs["store"])
+        self.assertTrue(kwargs["text"]["format"]["strict"])
+        self.assertLessEqual(kwargs["max_output_tokens"], 300)
+
+    async def test_discord_entrypoint_preserves_commands_uno_xp_and_routes_only_pilot(self):
+        user = SimpleNamespace(id=9, display_name="Ayla")
+        bot = SimpleNamespace(user=user, command_prefix="a!", process_commands=AsyncMock(),
+                              event=lambda f: f, _handle_uno_reaction=AsyncMock(return_value=False))
+        chat_config = SimpleNamespace(get_channel_id=Mock(return_value=21))
+        message = SimpleNamespace(author=SimpleNamespace(id=1, bot=False, display_name="Pessoa"),
+                                  guild=SimpleNamespace(id=4), channel=SimpleNamespace(id=21, send=AsyncMock()),
+                                  mentions=[user], content="@Ayla oi", clean_content="@Ayla oi",
+                                  reference=None, attachments=[], reply=AsyncMock(), add_reaction=AsyncMock())
+        pilot = Mock()
+        pilot.respond = AsyncMock(return_value=Decision("reply", "opa"))
+        s = Settings(discord_token="fixture", openai_api_key="fixture", environment="staging",
+                     chat_v2_enabled=True, chat_v2_channel_ids=frozenset({21}))
+        with patch("bot.events.messages.ChatEngine") as old, patch("bot.events.messages.AsyncOpenAI"), \
+             patch("bot.events.messages.LevelService") as levels, patch("bot.events.messages.Engine", return_value=pilot), \
+             patch.object(bot, "event", side_effect=lambda f: setattr(bot, f.__name__, f)):
+            setup_message_events(bot, s, chat_config)
+            await bot.on_message(message)
+            bot.process_commands.assert_awaited_once_with(message)
+            bot._handle_uno_reaction.assert_awaited_once_with(message)
+            levels.return_value.add_message_xp.assert_called_once()
+            old.return_value.reply.assert_not_called()
+            self.assertEqual(message.reply.await_args.args, ("opa",))
+            self.assertFalse(message.reply.await_args.kwargs["mention_author"])
+            self.assertEqual(message.reply.await_args.kwargs["allowed_mentions"].to_dict(), discord.AllowedMentions.none().to_dict())
+            self.assertNotEqual(pilot.respond.await_args.args[1].speaker, "Pessoa")

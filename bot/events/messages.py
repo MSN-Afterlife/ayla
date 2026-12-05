@@ -1,13 +1,30 @@
+import asyncio
+import logging
+
+import discord
+
 from discord import Message
 from discord.ext import commands
 
 from bot.characters.loader import load_character
 from bot.config import Settings
+from bot.conversation.discord_gateway import DiscordGateway
+from bot.conversation.engine import Engine
+from bot.conversation.provider import OpenAIResponses
 from bot.memory.conversation_store import ConversationStore
 from bot.services.chat_engine import ChatEngine
-from bot.services.chat_engine import ChatEngineError
+from bot.services.chat_engine import AsyncOpenAI, ChatEngineError
 from bot.services.chat_config import ChatConfigStore
 from bot.services.level_service import LevelService
+
+
+LOG = logging.getLogger(__name__)
+
+
+def _v2_available(settings: Settings) -> bool:
+    return (settings.environment == "staging" and settings.chat_v2_enabled
+            and bool(settings.chat_v2_channel_ids) and bool(settings.openai_api_key)
+            and AsyncOpenAI is not None)
 
 
 def setup_message_events(bot: commands.Bot, settings: Settings, chat_config: ChatConfigStore) -> None:
@@ -15,6 +32,10 @@ def setup_message_events(bot: commands.Bot, settings: Settings, chat_config: Cha
     memory = ConversationStore(limit=settings.memory_limit)
     chat_engine = ChatEngine(character, settings)
     level_service = LevelService(settings)
+    gateway = DiscordGateway()
+    pilot = Engine(OpenAIResponses(AsyncOpenAI(api_key=settings.openai_api_key, max_retries=0),
+                                   settings.chat_v2_model or settings.openai_model),
+                   history_limit=settings.memory_limit) if _v2_available(settings) else None
 
     @bot.event
     async def on_message(message: Message) -> None:
@@ -36,6 +57,37 @@ def setup_message_events(bot: commands.Bot, settings: Settings, chat_config: Cha
                 user_id=message.author.id,
                 user_name=message.author.display_name,
             )
+
+        if pilot is not None and message.guild and message.channel.id in settings.chat_v2_channel_ids:
+            content = _clean_bot_mention(message.clean_content, bot.user.display_name if bot.user else "")
+            turn = gateway.turn(message, bot.user, content)
+            try:
+                decision = await pilot.respond(message.channel.id, turn)
+            except Exception as error:
+                # Never log or echo prompts, message text, API response bodies, or credentials.
+                LOG.warning("chat_v2 fallback error_class=%s", type(error).__name__)
+                if not turn.directed or not content.strip():
+                    return
+                conversation_id = f"{message.guild.id}:{message.channel.id}"
+                history = memory.get_recent(conversation_id)
+                # A failed request must not cause a long retry loop or duplicate delivery.
+                try:
+                    async with asyncio.timeout(6):
+                        response = await chat_engine.reply(history, turn.speaker, content[:1200])
+                except Exception:
+                    response = "ih, falhei aqui. tenta de novo daqui a pouco?"
+                else:
+                    memory.add(conversation_id, turn.speaker, content[:1200])
+                    memory.add(conversation_id, "Ayla", response)
+                await message.reply(response, allowed_mentions=discord.AllowedMentions.none(),
+                                    mention_author=False)
+                return
+            if decision.action == "reply":
+                await message.reply(decision.text, allowed_mentions=discord.AllowedMentions.none(),
+                                    mention_author=False)
+            elif decision.action == "react":
+                await message.add_reaction(decision.emoji)
+            return
 
         configured_channel_id = chat_config.get_channel_id(message.guild.id) if message.guild else None
         if configured_channel_id and message.channel.id != configured_channel_id:

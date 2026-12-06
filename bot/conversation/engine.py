@@ -232,7 +232,7 @@ class Engine:
                                                   f"Reescreva em até {limit} caracteres, sem repetir "
                                                   "frase anterior. Preserve a ideia e a voz da Ayla."},
                                     *messages[1:]]), turn)
-                            if alternative.action == "reply" and len(alternative.text) <= len(decision.text):
+                            if alternative.action == "reply" and len(alternative.text) <= max(limit, len(decision.text)):
                                 decision = alternative
                         except Exception:
                             LOG.info("chat_v2 reformulation_skipped")

@@ -56,6 +56,11 @@ ao avaliador humano. Não use a taxa do filtro offline como métrica de qualidad
 - Desativar `CHAT_V2_ENABLED` e recriar apenas staging. A V1 não exige
   migração para voltar. Se a flag não bastar, restaurar a imagem de staging
   anterior preservando os volumes. Não mexer em DNS, produção ou segredos.
-- Não faça merge em `develop` como atalho: o workflow versionado de staging
-  ainda usa variáveis e host key nomeadas OVH. Confirme o destino efetivo e
-  alinhe o deploy Contabo antes de disparar. O PR de trabalho é rascunho.
+- `develop` publica em staging na Contabo pelo fluxo versionado. Não altere `main` para testar o piloto.
+
+## Roteiro de voz e moderação
+- Marque Ayla e mande “oi”. Responda no fio “tô bem e tu?”: uma linha, sem tom de atendimento ou convite genérico para conversar.
+- Peça “fala menos”, depois mude de assunto no fio: o texto deve continuar curto. Um pedido explícito de detalhes pode abrir espaço para uma explicação.
+- Compare a voz em papo casual, depois de uma jogada ruim e em um assunto sério. O humor muda com o contexto, mas ela continua reconhecível.
+- Compare um palavrão solto com um convite claro para zoar a própria jogada. O convite não vale para outra pessoa ou outro canal. Depois de “para de me zoar”, repetir “e aí?” não pode religar a zoeira. “Não me responde” não gera reação nem mensagem.
+- O limite de saída não mede naturalidade. Use exemplos sintéticos ou conversa consentida no canal privado e avalie a voz sem usar a identidade dos participantes.

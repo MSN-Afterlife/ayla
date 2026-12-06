@@ -1,4 +1,3 @@
-import asyncio
 import logging
 
 import discord
@@ -68,18 +67,8 @@ def setup_message_events(bot: commands.Bot, settings: Settings, chat_config: Cha
                 LOG.warning("chat_v2 fallback error_class=%s", type(error).__name__)
                 if not turn.directed or not content.strip():
                     return
-                conversation_id = f"{message.guild.id}:{message.channel.id}"
-                history = memory.get_recent(conversation_id)
-                # A failed request must not cause a long retry loop or duplicate delivery.
-                try:
-                    async with asyncio.timeout(6):
-                        response = await chat_engine.reply(history, turn.speaker, content[:1200])
-                except Exception:
-                    response = "ih, falhei aqui. tenta de novo daqui a pouco?"
-                else:
-                    memory.add(conversation_id, turn.speaker, content[:1200])
-                    memory.add(conversation_id, "Ayla", response)
-                await message.reply(response, allowed_mentions=discord.AllowedMentions.none(),
+                # Do not switch voices or run a second model call when the pilot is down.
+                await message.reply("ih, travei aqui. tenta de novo daqui a pouco?", allowed_mentions=discord.AllowedMentions.none(),
                                     mention_author=False)
                 return
             if decision.action == "reply":

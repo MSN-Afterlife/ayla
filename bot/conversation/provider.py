@@ -1,6 +1,7 @@
 import json
 
-from bot.conversation.engine import Decision, REACTIONS
+from bot.conversation.models import Decision
+from bot.conversation.rendering import REACTIONS
 
 
 SCHEMA = {

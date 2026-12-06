@@ -1,3 +1,4 @@
+import asyncio
 import logging
 
 import discord
@@ -26,6 +27,21 @@ def _v2_available(settings: Settings) -> bool:
             and AsyncOpenAI is not None)
 
 
+def _typing_delay(text: str) -> float:
+    # Keep short replies conversational and cap long ones well below Discord's typing expiry.
+    return min(4.5, 1.25 + len(text.strip()) / 42)
+
+
+async def _pilot_reply(message: Message, text: str, lock: asyncio.Lock) -> None:
+    async with lock:
+        try:
+            async with message.channel.typing():
+                await asyncio.sleep(_typing_delay(text))
+        except discord.HTTPException as error:
+            LOG.debug("chat_v2 typing unavailable status=%s", error.status)
+        await message.reply(text, allowed_mentions=discord.AllowedMentions.none(), mention_author=False)
+
+
 def setup_message_events(bot: commands.Bot, settings: Settings, chat_config: ChatConfigStore) -> None:
     character = load_character(settings.character_file)
     memory = ConversationStore(limit=settings.memory_limit)
@@ -35,6 +51,7 @@ def setup_message_events(bot: commands.Bot, settings: Settings, chat_config: Cha
     pilot = Engine(OpenAIResponses(AsyncOpenAI(api_key=settings.openai_api_key, max_retries=0),
                                    settings.chat_v2_model or settings.openai_model),
                    history_limit=settings.memory_limit) if _v2_available(settings) else None
+    typing_locks = {channel_id: asyncio.Lock() for channel_id in settings.chat_v2_channel_ids} if pilot else {}
 
     @bot.event
     async def on_message(message: Message) -> None:
@@ -68,12 +85,11 @@ def setup_message_events(bot: commands.Bot, settings: Settings, chat_config: Cha
                 if not turn.directed or not content.strip():
                     return
                 # Do not switch voices or run a second model call when the pilot is down.
-                await message.reply("ih, travei aqui. tenta de novo daqui a pouco?", allowed_mentions=discord.AllowedMentions.none(),
-                                    mention_author=False)
+                await _pilot_reply(message, "ih, travei aqui. tenta de novo daqui a pouco?",
+                                   typing_locks[message.channel.id])
                 return
             if decision.action == "reply":
-                await message.reply(decision.text, allowed_mentions=discord.AllowedMentions.none(),
-                                    mention_author=False)
+                await _pilot_reply(message, decision.text, typing_locks[message.channel.id])
             elif decision.action == "react":
                 await message.add_reaction(decision.emoji)
             return

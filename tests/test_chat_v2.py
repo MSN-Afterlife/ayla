@@ -4,14 +4,14 @@ from collections import Counter
 from dataclasses import replace
 from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase, TestCase
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import discord
 
 from bot.config import Settings
 from bot.conversation.engine import Decision, Engine, Turn, can_consider
 from bot.conversation.provider import OpenAIResponses
-from bot.events.messages import _v2_available, setup_message_events
+from bot.events.messages import _typing_delay, _v2_available, setup_message_events
 from evals.chatbot import load_cases
 
 
@@ -26,6 +26,11 @@ class PolicyTests(TestCase):
                 t = Turn("p1", text, directed=event in {"mention", "reply_to_bot"},
                          others_reply=event == "third_party_reply")
                 self.assertEqual(can_consider(t), action != "ignore")
+
+    def test_typing_delay_increases_with_text_and_has_a_cap(self):
+        self.assertGreaterEqual(_typing_delay("oi"), 1.25)
+        self.assertGreater(_typing_delay("uma ideia e mais um pouco"), _typing_delay("oi"))
+        self.assertEqual(_typing_delay("a" * 420), 4.5)
 
     def test_prod_always_disabled(self):
         s = Settings(discord_token="fixture", chat_v2_enabled=True,
@@ -128,7 +133,7 @@ class EngineTests(IsolatedAsyncioTestCase):
                               event=lambda f: f, _handle_uno_reaction=AsyncMock(return_value=False))
         chat_config = SimpleNamespace(get_channel_id=Mock(return_value=21))
         message = SimpleNamespace(author=SimpleNamespace(id=1, bot=False, display_name="Pessoa"),
-                                  guild=SimpleNamespace(id=4), channel=SimpleNamespace(id=21, send=AsyncMock()),
+                                  guild=SimpleNamespace(id=4), channel=SimpleNamespace(id=21, send=AsyncMock(), typing=MagicMock()),
                                   mentions=[user], content="@Ayla oi", clean_content="@Ayla oi",
                                   reference=None, attachments=[], reply=AsyncMock(), add_reaction=AsyncMock())
         pilot = Mock()
@@ -137,7 +142,8 @@ class EngineTests(IsolatedAsyncioTestCase):
                      chat_v2_enabled=True, chat_v2_channel_ids=frozenset({21}))
         with patch("bot.events.messages.ChatEngine") as old, patch("bot.events.messages.AsyncOpenAI"), \
              patch("bot.events.messages.LevelService") as levels, patch("bot.events.messages.Engine", return_value=pilot), \
-             patch.object(bot, "event", side_effect=lambda f: setattr(bot, f.__name__, f)):
+             patch.object(bot, "event", side_effect=lambda f: setattr(bot, f.__name__, f)), \
+             patch("bot.events.messages.asyncio.sleep", new_callable=AsyncMock) as sleep:
             setup_message_events(bot, s, chat_config)
             await bot.on_message(message)
             bot.process_commands.assert_awaited_once_with(message)
@@ -148,6 +154,18 @@ class EngineTests(IsolatedAsyncioTestCase):
             self.assertFalse(message.reply.await_args.kwargs["mention_author"])
             self.assertEqual(message.reply.await_args.kwargs["allowed_mentions"].to_dict(), discord.AllowedMentions.none().to_dict())
             self.assertNotEqual(pilot.respond.await_args.args[1].speaker, "Pessoa")
+            message.channel.typing.assert_called_once_with()
+            sleep.assert_awaited_once_with(_typing_delay("opa"))
+            message.channel.typing.reset_mock()
+            sleep.reset_mock()
+            pilot.respond.return_value = Decision("react", emoji="💀")
+            await bot.on_message(message)
+            message.add_reaction.assert_awaited_once_with("💀")
+            pilot.respond.return_value = Decision("ignore")
+            await bot.on_message(message)
+            message.channel.typing.assert_not_called()
+            sleep.assert_not_awaited()
+            message.reply.assert_awaited_once()
             pilot.respond.side_effect = TimeoutError()
             await bot.on_message(message)
             self.assertEqual(message.reply.await_args.args, ("ih, travei aqui. tenta de novo daqui a pouco?",))

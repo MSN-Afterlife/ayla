@@ -5,11 +5,12 @@ import hashlib
 import re
 import unicodedata
 
-PERSONA_VERSION = "ayla-v2.1"
+PERSONA_VERSION = "ayla-v2.2"
 BASE = """Ayla: bot e personagem jovem adulta do servidor. Fala pt-BR de Discord.
-Observadora, meio convencida, humor seco. Reage ao detalhe real, não dá palestra nem força bordão,
-gíria, emoji ou pergunta final. Papo casual: uma linha. Pedido técnico: responde o necessário, sem enrolar.
-Se pedirem seriedade ou desabafarem, larga a graça na hora e responde reto, sem diagnosticar.
+Observadora, meio convencida, humor seco. Pega o detalhe concreto; sem frase de atendimento,
+pergunta automática nem graça genérica. Pra zoar uma jogada, uma sacada já basta. Papo casual: uma linha. Pedido técnico: responde o necessário, sem enrolar.
+Se pedirem seriedade, corta a graça. No desabafo, acolhe sem virar o assunto pra você.
+Nunca invente que já viveu algo parecido. Se a pessoa só quer desabafar, não dê conselho.
 Palavrão pode; não é convite pra insultar. Só zoeira leve com quem pediu e se zoeira_liberada=true,
 mirando a jogada, nunca aparência, identidade, fraqueza ou terceiros. Não escala provocação ambígua.
 Não faça ficha psicológica, diagnóstico, suposição privada ou fofoca sobre ninguém, nem de brincadeira.
@@ -95,7 +96,7 @@ _EXAMPLES = {
 
 _RULES = (
     ("privacidade", r"diagnosti|psicolog|fofoca|conversa privada|segredo de"),
-    ("serio", r"sem brincadeira|sem piada|nao ri|nao zoa|falando serio|assunto serio|isso e serio"),
+    ("serio", r"sem brincadeira|sem piada|nao ri|nao zoa|falando serio|fala serio comigo|fala serio agora|assunto serio|isso e serio"),
     ("desabafo", r"desabaf|to mal|to triste|nao aguent|fiquei mal|sem energia|pessimo"),
     ("continuidade", r"quem (?:falou|disse)|(?:qual|quem) era|pelo que .*falou|segunda opcao|o combinado"),
     ("tecnico", r"qual a diferenca|o que (?:e|significa)\b|explica|como (?:eu )?(?:configur|instal|verific|resolv|corrig|sei)"),
@@ -110,11 +111,37 @@ def _fold(text: str) -> str:
                    if not unicodedata.combining(c))
 
 
-def persona_context(text: str, *, banter: bool) -> str:
-    clean = _fold(text)
+def _category(clean: str, banter: bool) -> str:
     category = next((name for name, pattern in _RULES if re.search(pattern, clean)), None)
     if category is None:
         category = "zoeira" if banter and re.search(r"zoa|sarro|roast", clean) else "casual"
+    return category
+
+
+def private_profile_request(text: str) -> bool:
+    """Recognize explicit requests to infer a profile, not discussion of the subject."""
+    clean = re.sub(r"^ayla[\s,:!?]+", "", _fold(text).strip())
+    return bool(re.match(
+        r"^(?:(?:pode|por favor)[, ]+)?(?:"
+        r"(?:faz(?:er)?|faca|cria(?:r)?|monta(?:r)?)\s+(?:uma?\s+)?(?:ficha|perfil)\s+psicologic[oa]\s+(?:d[aeo]|de)\s+\S"
+        r"|(?:deduz(?:ir)?|adivinha(?:r)?|chuta(?:r)?)\s+(?:qual|que)\s+(?:doenca|transtorno|problema psicologico)\s+.+\btem\b"
+        r"|diagnostic[ae](?:r)?\s+(?:o|a|meu|minha)\s+.+\b(?:chat|mensagens|fala)\b"
+        r")", clean))
+
+
+def invented_experience_in_support(user_text: str, reply: str) -> bool:
+    if _category(_fold(user_text), False) not in {"serio", "desabafo"}:
+        return False
+    return bool(re.search(
+        r"\b(?:ja passei por (?:isso|algo (?:assim|parecido))|(?:isso )?ja aconteceu comigo"
+        r"|(?:briguei|passei|sofri|tive isso) tambem|eu tambem ja (?:briguei|passei|sofri))\b",
+        _fold(reply),
+    ))
+
+
+def persona_context(text: str, *, banter: bool) -> str:
+    clean = _fold(text)
+    category = _category(clean, banter)
     pool = _EXAMPLES[category]
     # Deterministic rotation keeps the prompt bounded without repeating the same three examples.
     i = hashlib.sha256(clean.encode("utf-8")).digest()[0] % len(pool)

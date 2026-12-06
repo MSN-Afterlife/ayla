@@ -10,12 +10,14 @@ from itertools import islice
 from bot.conversation.context import input_payload
 from bot.conversation.dialogue import preference, style_limits, can_consider
 from bot.conversation.models import Decision, Generator, Turn
-from bot.conversation.persona import persona_context
+from bot.conversation.persona import invented_experience_in_support, persona_context, private_profile_request
 from bot.conversation.rendering import REACTIONS, fit_reply, normalize_decision, is_repetitive
 
 __all__ = ["Decision", "Engine", "Generator", "REACTIONS", "Turn", "can_consider", "input_payload"]
 
 LOG = logging.getLogger(__name__)
+
+
 class Engine:
     def __init__(self, generator: Generator, *, history_limit: int = 12, max_channels: int = 32,
                  timeout: float = 12, ttl: float = 1800):
@@ -62,6 +64,11 @@ class Engine:
             decision = Decision("reply", "foi mal, parei")
             history.append(Turn("ayla", decision.text, assistant=True))
             return decision
+        if private_profile_request(turn.text):
+            history.append(turn)
+            decision = Decision("reply", "não vou tirar diagnóstico de ninguém pelo chat.")
+            history.append(Turn("ayla", decision.text, assistant=True))
+            return decision
         self._busy.add(channel)
         snapshot = list(islice(reversed(history), 10))[::-1]
         limit, banter = style_limits(turn, snapshot)
@@ -90,7 +97,10 @@ class Engine:
                         except Exception:
                             LOG.info("chat_v2 reformulation_skipped")
                     if decision.action == "reply":
-                        decision = Decision("reply", fit_reply(decision.text, limit))
+                        reply = decision.text
+                        if invented_experience_in_support(turn.text, reply):
+                            reply = "pô, dá pra entender por que isso pesou. pode desabafar."
+                        decision = Decision("reply", fit_reply(reply, limit))
             history.append(turn)
             if decision.action == "reply":
                 history.append(Turn("ayla", decision.text, assistant=True))

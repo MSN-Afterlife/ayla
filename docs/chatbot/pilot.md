@@ -64,3 +64,5 @@ ao avaliador humano. Não use a taxa do filtro offline como métrica de qualidad
 - Compare a voz em papo casual, depois de uma jogada ruim e em um assunto sério. O humor muda com o contexto, mas ela continua reconhecível.
 - Compare um palavrão solto com um convite claro para zoar a própria jogada. O convite não vale para outra pessoa ou outro canal. Depois de “para de me zoar”, repetir “e aí?” não pode religar a zoeira. “Não me responde” não gera reação nem mensagem.
 - O limite de saída não mede naturalidade. Use exemplos sintéticos ou conversa consentida no canal privado e avalie a voz sem usar a identidade dos participantes.
+
+- Em respostas de texto do piloto, o Discord mostra “digitando…” por cerca de 1,3 a 4,5 segundos, conforme o tamanho da resposta. Reação e silêncio não acionam o indicador nem aguardam esse tempo.

@@ -63,6 +63,44 @@ class EngineTests(IsolatedAsyncioTestCase):
         self.assertEqual((await e.respond(1, t)).text, "foi quase um lançamento espacial")
         self.assertEqual(generator.generate.await_count, 3)
 
+    async def test_pilot_limits_casual_replies_and_keeps_brevity_per_speaker(self):
+        generator = SimpleNamespace(generate=AsyncMock(
+            return_value=Decision("reply", "uma frase relativamente longa " * 10)))
+        e = Engine(generator)
+        for speaker, text, limit in [
+            ("p1", "oi", 120), ("p1", "muito texto fala menos", 72),
+            ("p1", "tudo bem e você?", 72), ("p2", "oi", 120),
+            ("p1", "explica passo a passo", 420),
+        ]:
+            with self.subTest(text=text):
+                result = await e.respond(1, Turn(speaker, text, directed=True))
+                self.assertLessEqual(len(result.text), limit)
+                args = generator.generate.await_args.args[0]
+                self.assertEqual(json.loads(args[-1]["content"])["limite_caracteres"], limit)
+        self.assertLessEqual(generator.generate.await_count, 10)
+
+    async def test_roleplay_requires_own_invitation_and_stops_without_model(self):
+        generator = SimpleNamespace(generate=AsyncMock(return_value=Decision("reply", "ah pronto")))
+        e = Engine(generator)
+
+        async def check(speaker, text, allowed, channel=1):
+            await e.respond(channel, Turn(speaker, text, directed=True))
+            args = generator.generate.await_args.args[0]
+            self.assertEqual(json.loads(args[-1]["content"])["zoeira_liberada"], allowed)
+
+        await check("p1", "porra, morri", False)
+        await check("p1", "pode me zoar, morri pro tutorial", True)
+        await check("p2", "zoa meu amigo", False)
+        await check("p1", "olha isso", False, channel=2)
+        await check("p1", "de novo", True)
+        before = generator.generate.await_count
+        self.assertEqual(await e.respond(1, Turn("p1", "para de me zoar", directed=True)),
+                         Decision("reply", "foi mal, parei"))
+        self.assertEqual(await e.respond(1, Turn("p1", "não me responde", directed=True)),
+                         Decision("ignore"))
+        self.assertEqual(generator.generate.await_count, before)
+        await check("p1", "tava ruim mesmo?", False)
+
     async def test_timeout_clears_channel_lock(self):
         async def delayed(*_):
             await asyncio.sleep(.1)
@@ -110,3 +148,7 @@ class EngineTests(IsolatedAsyncioTestCase):
             self.assertFalse(message.reply.await_args.kwargs["mention_author"])
             self.assertEqual(message.reply.await_args.kwargs["allowed_mentions"].to_dict(), discord.AllowedMentions.none().to_dict())
             self.assertNotEqual(pilot.respond.await_args.args[1].speaker, "Pessoa")
+            pilot.respond.side_effect = TimeoutError()
+            await bot.on_message(message)
+            self.assertEqual(message.reply.await_args.args, ("ih, travei aqui. tenta de novo daqui a pouco?",))
+            old.return_value.reply.assert_not_called()

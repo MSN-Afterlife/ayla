@@ -5,6 +5,7 @@ import re
 import unicodedata
 from collections import Counter
 
+from bot.conversation.dialogue import can_consider
 from bot.conversation.models import Decision, Turn
 
 REACTIONS = {"😂", "💙", "👀", "🙌", "😔", "✅", "✨", "💀"}
@@ -51,6 +52,6 @@ def normalize_decision(d: Decision, t: Turn) -> Decision:
             return Decision("reply", text=clean[:1400])
     if d.action == "react" and d.emoji in REACTIONS and not t.text.rstrip().endswith("?"):
         return Decision("react", emoji=d.emoji)
-    if not t.directed and d.action == "ignore":
-        return Decision("ignore")
-    return Decision("reply", "não peguei o que você quis dizer. tenta de outro jeito?") if t.directed else Decision("ignore")
+    if can_consider(t):
+        return Decision("reply", "tô aqui. só fiquei sem resposta agora.")
+    return Decision("ignore")

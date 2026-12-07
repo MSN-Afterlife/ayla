@@ -7,7 +7,7 @@ from bot.conversation.rendering import REACTIONS
 SCHEMA = {
     "type": "object",
     "properties": {
-        "action": {"type": "string", "enum": ["reply", "react", "ignore"]},
+        "action": {"type": "string", "enum": ["reply", "react"]},
         "text": {"type": "string"},
         "emoji": {"type": "string", "enum": sorted(REACTIONS | {""})},
     },
@@ -28,9 +28,14 @@ class OpenAIResponses:
             text={"format": {"type": "json_schema", "name": "ayla_dialogue",
                              "strict": True, "schema": SCHEMA}},
         )
+        # The provider can refuse outside the JSON schema; never expose its raw output.
+        if any(getattr(part, "type", None) == "refusal"
+               for item in getattr(response, "output", [])
+               for part in (getattr(item, "content", None) or [])):
+            return Decision("reply", "com isso eu não posso ajudar.")
         if response.status != "completed" or not response.output_text:
             raise ValueError("incomplete conversational response")
         data = json.loads(response.output_text)
-        if data["action"] not in {"reply", "react", "ignore"}:
+        if data["action"] not in {"reply", "react"}:
             raise ValueError("invalid dialogue action")
         return Decision(data["action"], data["text"], data["emoji"])

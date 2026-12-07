@@ -106,6 +106,7 @@ class Settings:
     chat_v2_enabled: bool = False
     chat_v2_channel_ids: frozenset[int] = frozenset()
     chat_v2_model: str | None = None
+    chat_v2_journal_path: str | None = None
 
 
 def load_settings() -> Settings:
@@ -124,6 +125,7 @@ def load_settings() -> Settings:
             if (value := raw.strip()).isascii() and value.isdigit() and 0 < len(value) <= 20
         ),
         chat_v2_model=os.getenv("CHAT_V2_MODEL") or None,
+        chat_v2_journal_path=os.getenv("CHAT_V2_JOURNAL_PATH") or None,
         command_prefix=os.getenv("COMMAND_PREFIX", "a!"),
         character_file=os.getenv("CHARACTER_FILE", "bot/characters/default.json"),
         memory_limit=int(os.getenv("MEMORY_LIMIT", "12")),

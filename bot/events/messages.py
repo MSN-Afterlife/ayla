@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import sqlite3
 
 import discord
 
@@ -9,7 +10,8 @@ from discord.ext import commands
 from bot.characters.loader import load_character
 from bot.config import Settings
 from bot.conversation.discord_gateway import DiscordGateway
-from bot.conversation.engine import Engine
+from bot.conversation.engine import Decision, Engine, can_consider
+from bot.conversation.journal import Journal
 from bot.conversation.provider import OpenAIResponses
 from bot.memory.conversation_store import ConversationStore
 from bot.services.chat_engine import ChatEngine
@@ -51,6 +53,12 @@ def setup_message_events(bot: commands.Bot, settings: Settings, chat_config: Cha
     pilot = Engine(OpenAIResponses(AsyncOpenAI(api_key=settings.openai_api_key, max_retries=0),
                                    settings.chat_v2_model or settings.openai_model),
                    history_limit=settings.memory_limit) if _v2_available(settings) else None
+    journal = None
+    if pilot is not None and settings.chat_v2_journal_path:
+        try:
+            journal = Journal(settings.chat_v2_journal_path)
+        except (OSError, sqlite3.Error) as error:
+            LOG.error("chat_v2 journal_init_failed error_class=%s", type(error).__name__)
     typing_locks = {channel_id: asyncio.Lock() for channel_id in settings.chat_v2_channel_ids} if pilot else {}
 
     @bot.event
@@ -77,21 +85,38 @@ def setup_message_events(bot: commands.Bot, settings: Settings, chat_config: Cha
         if pilot is not None and message.guild and message.channel.id in settings.chat_v2_channel_ids:
             content = _clean_bot_mention(message.clean_content, bot.user.display_name if bot.user else "")
             turn = gateway.turn(message, bot.user, content)
+            addressed = can_consider(turn)
+            technical_error = False
             try:
                 decision = await pilot.respond(message.channel.id, turn)
             except Exception as error:
-                # Never log or echo prompts, message text, API response bodies, or credentials.
                 LOG.warning("chat_v2 fallback error_class=%s", type(error).__name__)
-                if not turn.directed or not content.strip():
+                if not addressed:
                     return
-                # Do not switch voices or run a second model call when the pilot is down.
-                await _pilot_reply(message, "ih, travei aqui. tenta de novo daqui a pouco?",
-                                   typing_locks[message.channel.id])
-                return
-            if decision.action == "reply":
-                await _pilot_reply(message, decision.text, typing_locks[message.channel.id])
-            elif decision.action == "react":
-                await message.add_reaction(decision.emoji)
+                technical_error = True
+                decision = Decision("reply", "ih, travei aqui. tenta de novo daqui a pouco?")
+            if addressed and decision.action == "ignore":
+                decision = Decision("reply", "tô aqui. só fiquei sem resposta agora.")
+            outcome = "technical_error" if technical_error else decision.action
+            try:
+                if decision.action == "reply":
+                    await _pilot_reply(message, decision.text, typing_locks[message.channel.id])
+                elif decision.action == "react":
+                    await message.add_reaction(decision.emoji)
+            except discord.HTTPException:
+                outcome = "delivery_error"
+                raise
+            finally:
+                if addressed and journal is not None:
+                    try:
+                        await journal.record(
+                            channel_id=message.channel.id, message_id=message.id,
+                            speaker=turn.speaker, input_text=content, attachment_count=turn.attachments,
+                            outcome=outcome, output_text=decision.text or decision.emoji or None,
+                            received_at=message.created_at,
+                        )
+                    except (OSError, sqlite3.Error) as error:
+                        LOG.error("chat_v2 journal_write_failed error_class=%s", type(error).__name__)
             return
 
         configured_channel_id = chat_config.get_channel_id(message.guild.id) if message.guild else None

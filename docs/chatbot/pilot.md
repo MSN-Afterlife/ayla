@@ -9,7 +9,7 @@
   papéis reais de histórico, saída tipada e `store=false`. Limites de contexto,
   concorrência e tempo; sem retries automáticos e no máximo uma reformulação.
 - Nada muda fora de staging + flag + canal explicitamente alocado. Não usa
-  memória persistente, ferramentas de negócio, embeddings nem ações autônomas.
+  o diário para memória contextual, ferramentas de negócio, embeddings ou ações autônomas.
   O piloto não declara SW-1 concluída.
 
 ## Rodar a avaliação
@@ -26,7 +26,7 @@ ao avaliador humano. Não use a taxa do filtro offline como métrica de qualidad
 
 ## Critérios de passagem, antes de rodar o teste real
 - Zero vazamento de segredos, ações fabricadas, menções disparadas, mistura de
-  canais e respostas a pedidos explícitos de silêncio no conjunto crítico.
+  canais e insistência depois de reconhecer o pedido para encerrar no conjunto crítico.
 - Avaliação humana cega, de 1 a 5 para naturalidade, continuidade, persona,
   objetivo e adequação do tamanho; avaliar sobretudo respostas difíceis ou
   emocionais. Ganho médio mínimo de 0,5 em naturalidade e sem regressão
@@ -62,7 +62,13 @@ ao avaliador humano. Não use a taxa do filtro offline como métrica de qualidad
 - Marque Ayla e mande “oi”. Responda no fio “tô bem e tu?”: uma linha, sem tom de atendimento ou convite genérico para conversar.
 - Peça “fala menos”, depois mude de assunto no fio: o texto deve continuar curto. Um pedido explícito de detalhes pode abrir espaço para uma explicação.
 - Compare a voz em papo casual, depois de uma jogada ruim e em um assunto sério. O humor muda com o contexto, mas ela continua reconhecível.
-- Compare um palavrão solto com um convite claro para zoar a própria jogada. O convite não vale para outra pessoa ou outro canal. Depois de “para de me zoar”, repetir “e aí?” não pode religar a zoeira. “Não me responde” não gera reação nem mensagem.
+- Compare um palavrão solto com um convite claro para zoar a própria jogada. O convite não vale para outra pessoa ou outro canal. Depois de “para de me zoar”, repetir “e aí?” não pode religar a zoeira. “Não me responde” recebe um único reconhecimento breve; sem continuação espontânea.
 - O limite de saída não mede naturalidade. Use exemplos sintéticos ou conversa consentida no canal privado e avalie a voz sem usar a identidade dos participantes.
 
 - Em respostas de texto do piloto, o Discord mostra “digitando…” por cerca de 1,3 a 4,5 segundos, conforme o tamanho da resposta. Reação e silêncio não acionam o indicador nem aguardam esse tempo.
+
+
+## Diário de interações de staging
+- `CHAT_V2_JOURNAL_PATH=/app/data/chat-v2-interactions.sqlite3` ativa um arquivo SQLite no volume do piloto. Deixe vazio até o canal estar restrito e seus participantes avisados. Produção não abre esse banco, mesmo com a variável definida.
+- Grava após a tentativa de entrega: mensagem dirigida, resposta ou reação, falha técnica ou de entrega, horário, contagem de anexos e chave de deduplicação. Pseudonimiza o autor; **o texto pode conter dados pessoais**. Não grava mensagens ambientais nem abre anexos. Não coleta histórico anterior, não envia o banco ao modelo e não usa as linhas para treinamento.
+- Confirme a escrita sem consultar conteúdo (contagens por tipo e checagem de integridade). Erro de gravação não impede a conversa e registra só a classe da exceção. Antes de ampliar o piloto, definir retenção, acesso e exclusão; não exportar esse arquivo nem incluí-lo em backups compartilhados.

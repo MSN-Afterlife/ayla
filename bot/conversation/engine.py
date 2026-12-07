@@ -51,10 +51,12 @@ class Engine:
 
     async def respond(self, channel: int, turn: Turn) -> Decision:
         if channel in self._busy:
-            return Decision("ignore")
+            return (Decision("reply", "tô respondendo outra coisa agora.")
+                    if can_consider(turn) else Decision("ignore"))
         history = self._buffer(channel)
         if history is None:
-            return Decision("ignore")
+            return (Decision("reply", "tô com coisa demais aberta agora.")
+                    if can_consider(turn) else Decision("ignore"))
         if not can_consider(turn):
             if turn.text:
                 history.append(turn)
@@ -62,13 +64,13 @@ class Engine:
         requested = preference(turn)
         if requested in {"stop", "silent"}:
             history.append(turn)
-            if requested == "silent":
-                return Decision("ignore")
-            decision = Decision("reply", "foi mal, parei")
+            decision = Decision("reply", "beleza, paro por aqui." if requested == "silent" else "foi mal, parei")
             history.append(Turn("ayla", decision.text, assistant=True))
             return decision
         snapshot = list(islice(reversed(history), 10))[::-1]
-        if private_profile_request(turn.text):
+        if turn.directed and not turn.text.strip():
+            grounded_reply = "não consigo abrir o anexo daqui." if turn.attachments else "oi, chamou?"
+        elif private_profile_request(turn.text):
             grounded_reply = "não vou tirar diagnóstico de ninguém pelo chat."
         else:
             grounded_reply = listening_reply(turn.text) or habit_reply(turn, snapshot)

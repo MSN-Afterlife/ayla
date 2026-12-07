@@ -54,7 +54,7 @@ def test_profile_request_and_fabricated_experience_at_engine_boundary():
         assert (await engine.respond(1, Turn("p1", request, directed=True))).text == (
             "não vou tirar diagnóstico de ninguém pelo chat."
         )
-        assert (await engine.respond(1, Turn("p1", "não me responde", directed=True))).action == "ignore"
+        assert (await engine.respond(1, Turn("p1", "não me responde", directed=True))).text == "beleza, paro por aqui."
         generator.generate.assert_not_awaited()
         generator.generate.return_value = Decision("reply", "Briguei também outra hora. Fica na cabeça, né?")
         reply = await engine.respond(2, Turn("p2", "só quero desabafar, briguei na call", directed=True))

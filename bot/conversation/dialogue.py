@@ -9,7 +9,7 @@ from bot.conversation.models import Turn
 
 def can_consider(turn: Turn) -> bool:
     if turn.directed:
-        return bool(turn.text.strip() or turn.attachments)
+        return True
     if turn.others_reply:
         return False
     return bool(re.match(r"^ayla(?:[\s,:!?]|$)", turn.text.strip(), re.I))

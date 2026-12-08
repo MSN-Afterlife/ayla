@@ -111,6 +111,68 @@ def setup_moderation_commands(
 
         await _send_member_moderation_response(ctx, service, embeds, "ban", context, target_member or usuario)
 
+    @bot.tree.command(name="bansilence", description="Bane sem enviar DM ou anunciar no canal.")
+    @app_commands.guild_only()
+    @app_commands.default_permissions(ban_members=True)
+    @app_commands.describe(usuario="Selecione o @ do usuário.", usuario_id="ID do usuário, se não usar o @.", motivo="Motivo para o registro da moderação.")
+    async def bansilence_command(
+        interaction: discord.Interaction,
+        usuario: discord.User | None = None,
+        usuario_id: str | None = None,
+        motivo: str = "Sem motivo informado",
+    ) -> None:
+        guild, actor = interaction.guild, interaction.user
+        if guild is None or not isinstance(actor, discord.Member) or not actor.guild_permissions.ban_members:
+            await interaction.response.send_message("Você não tem permissão para banir.", ephemeral=True)
+            return
+        if (usuario is None) == (usuario_id is None):
+            await interaction.response.send_message("Informe o @ ou o ID, não os dois.", ephemeral=True)
+            return
+        try:
+            target_id = usuario.id if usuario else _parse_user_id(usuario_id or "")
+        except ValueError:
+            target_id = None
+        if target_id is None or not 0 < target_id < 2**64:
+            await interaction.response.send_message("O ID do usuário é inválido.", ephemeral=True)
+            return
+        me = guild.me
+        if target_id in (actor.id, guild.owner_id, getattr(bot.user, "id", None)) or me is None or not me.guild_permissions.ban_members:
+            await interaction.response.send_message("Não é possível banir esse usuário.", ephemeral=True)
+            return
+
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            target_member = guild.get_member(target_id)
+            if target_member is None:
+                try:
+                    target_member = await guild.fetch_member(target_id)
+                except discord.NotFound:
+                    pass
+            if target_member is not None:
+                error = _check_hierarchy(guild, actor, target_member, bot.user)
+                if error:
+                    await interaction.followup.send(error, ephemeral=True)
+                    return
+                target = target_member
+            else:
+                target = usuario or await bot.fetch_user(target_id)
+            reason = motivo.strip() or "Sem motivo informado"
+            await guild.ban(target, reason=f"[{actor}] {reason}"[:512], delete_message_seconds=0)
+        except discord.NotFound:
+            await interaction.followup.send("Usuário não encontrado.", ephemeral=True)
+            return
+        except discord.Forbidden:
+            await interaction.followup.send("Não tenho permissão para banir esse usuário.", ephemeral=True)
+            return
+        except discord.HTTPException:
+            await interaction.followup.send("O Discord não confirmou o banimento.", ephemeral=True)
+            return
+
+        case = service.record_case(
+            guild_id=guild.id, user_id=target_id, moderator_id=actor.id, action="ban", reason=reason,
+        )
+        await interaction.followup.send(f"Banimento silencioso aplicado. Caso #{case.id}.", ephemeral=True)
+
     @bot.hybrid_command(name="unban", aliases=["desbanir"], description="Remove o banimento de um usuario pelo ID.")
     @commands.check(staging_prefix_check("ban_members"))
     @app_commands.default_permissions(ban_members=True)

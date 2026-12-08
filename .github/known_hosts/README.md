@@ -1,5 +1,7 @@
 # SSH host-key pinning
 
-Both deployment workflows use `.github/known_hosts/contabo` to verify the Contabo SSH server. When rotating the host key, verify its fingerprint through a trusted administrative session before changing this file.
+The production workflow verifies the Contabo SSH host using `.github/known_hosts/contabo`. Verify any rotated fingerprint through a trusted administrative session before changing the entry. Do not fetch or trust a new key during deployment.
 
-The `production` and `staging` GitHub environments each define `CONTABO_DEPLOY_HOST`, `CONTABO_DEPLOY_USER` and `CONTABO_DEPLOY_PORT`, plus their own `CONTABO_DEPLOY_SSH_KEY` secret. Each public key uses a forced SSH command for its environment on the VPS. That command accepts the revision archive on standard input and calls the installed Ayla deployment script.
+The GitHub `production` environment provides `CONTABO_DEPLOY_HOST`, `CONTABO_DEPLOY_USER`, `CONTABO_DEPLOY_PORT` and a dedicated `CONTABO_DEPLOY_SSH_KEY`. The VPS key must be restricted to the installed production deployment command, which accepts the revision archive on standard input. Do not use a root or operator login key. Staging has a separate rollout path and is not changed by this workflow.
+
+Production is manual and restricted to `main`. Enter the full reviewed commit SHA when dispatching. Before the first run, verify the configured endpoint and dedicated key, reconcile the candidate with the live production configuration and hotfixes (including the moderation command, inbound message filter and disabled production chat), then verify health and rollback in a non-production run. Do not dispatch merely because this workflow was merged.

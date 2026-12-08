@@ -11,14 +11,15 @@ from bot.services.level_service import LevelService
 
 
 def setup_message_events(bot: commands.Bot, settings: Settings, chat_config: ChatConfigStore) -> None:
-    character = load_character(settings.character_file)
-    memory = ConversationStore(limit=settings.memory_limit)
-    chat_engine = ChatEngine(character, settings)
+    if settings.ai_chat_enabled:
+        character = load_character(settings.character_file)
+        memory = ConversationStore(limit=settings.memory_limit)
+        chat_engine = ChatEngine(character, settings)
     level_service = LevelService(settings)
 
     @bot.event
     async def on_message(message: Message) -> None:
-        if message.author.bot:
+        if message.author.bot or message.author.id in settings.ignored_message_user_ids:
             return
 
         await bot.process_commands(message)
@@ -36,6 +37,9 @@ def setup_message_events(bot: commands.Bot, settings: Settings, chat_config: Cha
                 user_id=message.author.id,
                 user_name=message.author.display_name,
             )
+
+        if not settings.ai_chat_enabled:
+            return
 
         configured_channel_id = chat_config.get_channel_id(message.guild.id) if message.guild else None
         if configured_channel_id and message.channel.id != configured_channel_id:

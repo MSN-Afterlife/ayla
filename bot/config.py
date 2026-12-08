@@ -95,6 +95,11 @@ class Settings:
     lastfm_database_path: str = "data/lastfm.sqlite3"
     lastfm_timeout_seconds: float = 10
     environment: str = "production"
+    ignored_message_user_ids: frozenset[int] = frozenset()
+
+    @property
+    def ai_chat_enabled(self) -> bool:
+        return self.environment not in {"prod", "production"}
 
 
 def load_settings() -> Settings:
@@ -107,6 +112,7 @@ def load_settings() -> Settings:
     settings = Settings(
         discord_token=token,
         environment=os.getenv("AYLA_ENV", "production").strip().lower(),
+        ignored_message_user_ids=_load_ignored_message_user_ids(),
         command_prefix=os.getenv("COMMAND_PREFIX", "a!"),
         character_file=os.getenv("CHARACTER_FILE", "bot/characters/default.json"),
         memory_limit=int(os.getenv("MEMORY_LIMIT", "12")),
@@ -197,6 +203,8 @@ def load_settings() -> Settings:
 
 
 def validate_runtime_settings(settings: Settings) -> None:
+    if not settings.ai_chat_enabled and _load_bool("AYLA_REQUIRE_IGNORED_USERS", False) and not settings.ignored_message_user_ids:
+        raise RuntimeError("Configure AYLA_IGNORED_MESSAGE_USER_IDS no ambiente privado antes de iniciar a produção.")
     if (
         settings.environment in {"prod", "production"}
         and settings.site_api_enabled
@@ -225,6 +233,22 @@ def validate_clickup_settings(settings: Settings) -> None:
         raise RuntimeError(
             f"CLICKUP_DESTINATIONS inválido: missing={sorted(missing)} unknown={sorted(unknown)} empty={sorted(empty)}."
         )
+
+
+def _load_ignored_message_user_ids() -> frozenset[int]:
+    raw = os.getenv("AYLA_IGNORED_MESSAGE_USER_IDS", "").strip()
+    if not raw:
+        return frozenset()
+    ids = set()
+    for item in raw.split(","):
+        value = item.strip()
+        if not value.isascii() or not value.isdecimal() or len(value) > 20:
+            raise RuntimeError("AYLA_IGNORED_MESSAGE_USER_IDS deve conter IDs Discord separados por vírgula.")
+        user_id = int(value)
+        if not 0 < user_id < 2**64:
+            raise RuntimeError("AYLA_IGNORED_MESSAGE_USER_IDS contém um ID Discord inválido.")
+        ids.add(user_id)
+    return frozenset(ids)
 
 
 def _load_list(name: str, default: list[str]) -> list[str]:

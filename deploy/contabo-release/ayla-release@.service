@@ -1,0 +1,8 @@
+[Unit]
+Description=Ayla approved production release %i
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/libexec/ayla-release-gate run %i
+TimeoutStartSec=25min

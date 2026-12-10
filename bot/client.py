@@ -1,3 +1,5 @@
+from bot.commands.christmas import setup_christmas_commands
+from bot.services.christmas import setup_christmas_store
 import discord
 from discord import app_commands
 from discord.ext import commands
@@ -44,13 +46,20 @@ class AylaBot(commands.Bot):
         self._lastfm = LastFmService(settings)
         self._lastfm_scrobbler = LastFmScrobbler(self._lastfm)
         self._minecraft_identity_store = MinecraftIdentityStore(settings)
+        self._seasonal = setup_christmas_store(settings) if settings.christmas_enabled else None
         self._site_api = SiteApiServer(
             settings,
             self.is_ready,
             lastfm=self._lastfm,
             minecraft_store=self._minecraft_identity_store,
             write_gate=self._economy_write_gate,
+            seasonal=self._seasonal,
+            seasonal_guild_provider=self._seasonal_guild,
         ) if settings.site_api_enabled else None
+
+    def _seasonal_guild(self) -> discord.Guild | None:
+        configured = self._settings.christmas_guild_id
+        return self.get_guild(configured) if configured else None
 
     async def setup_hook(self) -> None:
         if self._site_api:
@@ -143,6 +152,8 @@ def create_bot(settings: Settings) -> commands.Bot:
         print(f"Bot conectado como {bot.user}")
 
     setup_basic_commands(bot)
+    if bot._seasonal is not None:
+        setup_christmas_commands(bot, bot._seasonal)
     setup_presence_commands(bot, settings)
     bot._clickup_service = setup_clickup_commands(bot, settings)
     setup_announcement_commands(bot)

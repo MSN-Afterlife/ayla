@@ -5,6 +5,8 @@ from discord import app_commands
 
 from bot.services.christmas import CHRISTMAS
 from bot.services.seasonal import SeasonalError
+from bot.services.seasonal_trees import GLOBAL, SeasonalTrees
+from bot.services.seasonal_tree_image import render_tree
 
 ERRORS = {
     "event_not_active": "O evento não está aceitando ações agora.",
@@ -83,5 +85,25 @@ def setup_christmas_commands(bot, store):
             app_commands.Choice(name=f"{i['glyph']} {i['name']} · {i['price']} Flocos", value=i["sku"])
             for i in r["items"] if i["stock"] != 0 and q in (i["sku"] + " " + i["name"]).casefold()
         ][:25]
+
+    @natal.command(name="arvore", description="Veja sua árvore ou visite a de outro membro")
+    async def arvore(interaction: discord.Interaction, membro: discord.Member | None = None):
+        viewer = str(interaction.user.id)
+        owner = str(membro.id) if membro else viewer
+        tree = await execute(interaction, SeasonalTrees(store).read, viewer, owner)
+        if tree:
+            png = await asyncio.to_thread(render_tree, tree)
+            await interaction.followup.send(
+                "🎄 Árvore pessoal. Abra a central do Natal no site para decorar a sua.",
+                file=discord.File(png, filename="arvore.png"), ephemeral=True,
+            )
+
+    @natal.command(name="arvore-global", description="Veja a árvore montada por todo o MSN")
+    async def arvore_global(interaction: discord.Interaction):
+        tree = await execute(interaction, SeasonalTrees(store).read, str(interaction.user.id), GLOBAL)
+        if tree:
+            png = await asyncio.to_thread(render_tree, tree)
+            await interaction.followup.send("🎄 Árvore comunitária do MSN.",
+                                            file=discord.File(png, filename="arvore-do-msn.png"), ephemeral=True)
 
     bot.tree.add_command(natal)

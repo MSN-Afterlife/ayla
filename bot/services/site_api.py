@@ -21,6 +21,7 @@ from bot.services.moderation_service import ModerationService
 from bot.commands.uno import CHAOS_CHARACTERS
 from bot.services.christmas import CHRISTMAS
 from bot.services.seasonal import SeasonalError, SeasonalStore
+from bot.services.seasonal_trees import GLOBAL, SeasonalTrees
 
 
 class SiteApiServer:
@@ -432,10 +433,29 @@ class SiteApiServer:
             fn, args = self._seasonal.shop, ()
         elif action in ("profile", "daily"):
             fn, args = getattr(self._seasonal, action), (member,)
-        else:
+        elif action not in ("tree", "tree-change"):
             return error("unknown_action", 404)
         try:
-            result = await asyncio.to_thread(fn, CHRISTMAS, *args)
+            if action in ("tree", "tree-change"):
+                tree = SeasonalTrees(self._seasonal)
+                scope = data.get("scope")
+                if scope not in ("personal", "global"):
+                    return error("invalid_tree_scope", 400)
+                owner = GLOBAL if scope == "global" else data.get("owner", member)
+                if scope == "personal" and (not isinstance(owner, str) or not re.fullmatch(r"[1-9][0-9]{16,19}", owner)):
+                    return error("invalid_tree_owner", 400)
+                if action == "tree":
+                    result = await asyncio.to_thread(tree.read, CHRISTMAS, member, owner)
+                else:
+                    sku = data.get("sku")
+                    if sku is not None and (not isinstance(sku, str) or not re.fullmatch(r"[a-z0-9-]{1,40}", sku)):
+                        return error("invalid_item", 400)
+                    result = await asyncio.to_thread(
+                        tree.change, CHRISTMAS, member, owner, data.get("operation"), data.get("revision"),
+                        row=data.get("row"), col=data.get("col"), sku=sku, zone=data.get("zone"), color=data.get("color"),
+                    )
+            else:
+                result = await asyncio.to_thread(fn, CHRISTMAS, *args)
         except SeasonalError as exc:
             return error(exc.code, 409)
         return web.json_response({"ok": True, **result}, headers={"Cache-Control": "no-store"})

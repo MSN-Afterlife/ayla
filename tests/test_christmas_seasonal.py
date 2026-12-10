@@ -120,3 +120,65 @@ class ChristmasSiteApiTests(IsolatedAsyncioTestCase):
             self.assertTrue(store.daily(CHRISTMAS, MEMBER, DAY)["already_claimed"])
             self.assertEqual(store.profile(CHRISTMAS, MEMBER, DAY)["balance"], 100)
             guild.get_member.assert_called_once_with(int(MEMBER))
+
+
+class ChristmasTreesTests(TestCase):
+    def setUp(self):
+        from bot.services.seasonal_trees import SeasonalTrees
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.store = SeasonalStore(Path(temp.name) / "seasonal.sqlite3")
+        self.store.initialize()
+        self.store.seed(CHRISTMAS, "2026-12-15", "2027-01-06", CATALOG, state="scheduled")
+        self.trees = SeasonalTrees(self.store)
+        self.trees.initialize()
+        self.trees.initialize()
+        self.store.daily(CHRISTMAS, MEMBER, DAY)
+        self.store.daily(CHRISTMAS, OTHER, DAY)
+        self.store.buy(CHRISTMAS, MEMBER, "neve", "fixture-member", DAY)
+        self.store.buy(CHRISTMAS, OTHER, "neve", "fixture-other", DAY)
+
+    def test_personal_revision_paint_and_read_only_visitors(self):
+        p = self.trees.change(CHRISTMAS, MEMBER, MEMBER, "paint", 0, zone="meio", color="azul", now=DAY)
+        self.assertEqual(p["revision"], 1)
+        self.assertEqual(p["colors"]["meio"], "azul")
+        with self.assertRaisesRegex(SeasonalError, "not_tree_owner"):
+            self.trees.change(CHRISTMAS, OTHER, MEMBER, "paint", 1, zone="meio", color="azul", now=DAY)
+        with self.assertRaisesRegex(SeasonalError, "tree_changed"):
+            self.trees.change(CHRISTMAS, MEMBER, MEMBER, "paint", 0, zone="meio", color="rosa", now=DAY)
+        guest = self.trees.read(CHRISTMAS, OTHER, MEMBER, DAY)
+        self.assertEqual(guest["colors"]["meio"], "azul")
+
+    def test_global_slot_race_does_not_replace_existing_ornament(self):
+        def place(member):
+            try:
+                self.trees.change(CHRISTMAS, member, "global", "place", 0, row=8, col=3, sku="neve", now=DAY)
+                return member
+            except SeasonalError as exc:
+                return exc.code
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(place, (MEMBER, OTHER)))
+        self.assertIn("tree_changed", results)
+        winner = next(r for r in results if r != "tree_changed")
+        loser = OTHER if winner == MEMBER else MEMBER
+        p = self.trees.read(CHRISTMAS, loser, "global", DAY)
+        self.assertEqual(len(p["placements"]), 1)
+        self.assertFalse(p["placements"][0]["mine"])
+        self.assertNotIn("member", p["placements"][0])
+        with self.assertRaisesRegex(SeasonalError, "decoration_not_owned"):
+            self.trees.change(CHRISTMAS, loser, "global", "remove", 1, row=8, col=3, now=DAY)
+
+    def test_inventory_shared_across_the_two_trees(self):
+        with sqlite3.connect(self.store.path) as c:
+            c.execute("UPDATE seasonal_inventory SET quantity=1 WHERE member=? AND sku='neve'", (MEMBER,))
+        self.trees.change(CHRISTMAS, MEMBER, MEMBER, "place", 0, row=1, col=1, sku="neve", now=DAY)
+        with self.assertRaisesRegex(SeasonalError, "ornament_unavailable"):
+            self.trees.change(CHRISTMAS, MEMBER, "global", "place", 0, row=1, col=1, sku="neve", now=DAY)
+        self.trees.change(CHRISTMAS, MEMBER, MEMBER, "remove", 1, row=1, col=1, now=DAY)
+        p = self.trees.change(CHRISTMAS, MEMBER, "global", "place", 0, row=1, col=1, sku="neve", now=DAY)
+        self.assertTrue(p["placements"][0]["mine"])
+
+    def test_renderer_returns_png(self):
+        from bot.services.seasonal_tree_image import render_tree
+        p = self.trees.read(CHRISTMAS, MEMBER, "global", DAY)
+        self.assertEqual(render_tree(p).read(8), b"\x89PNG\r\n\x1a\n")

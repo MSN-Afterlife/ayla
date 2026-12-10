@@ -1,0 +1,83 @@
+name: Contabo route preflight
+
+on:
+  push:
+    branches: [ops/ayla-contabo-production]
+    paths: [.github/workflows/contabo-route-preflight.yml]
+
+permissions: {}
+
+jobs:
+  route:
+    name: Test private route only
+    if: github.repository == 'MSN-Afterlife/ayla' && github.ref == 'refs/heads/ops/ayla-contabo-production'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment:
+      name: ayla-route-preflight
+      deployment: false
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Fetch and verify pinned cloudflared
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            --retry 2 --max-time 45 --output "$RUNNER_TEMP/ayla-cloudflared" \
+            'https://github.com/cloudflare/cloudflared/releases/download/2026.12.0/cloudflared-linux-amd64'
+          printf '%s  %s\n' '55a73f40dfac9bee4a3bde83d8e8ff9364ba35816c4921adca949dc4fb9ba3ef' "$RUNNER_TEMP/ayla-cloudflared" | sha256sum --check --status
+          chmod 0700 "$RUNNER_TEMP/ayla-cloudflared"
+
+      - name: Verify authentication and command restrictions
+        env:
+          TUNNEL_SERVICE_TOKEN_ID: ${{ secrets.AYLA_PREFLIGHT_ACCESS_CLIENT_ID }}
+          TUNNEL_SERVICE_TOKEN_SECRET: ${{ secrets.AYLA_PREFLIGHT_ACCESS_CLIENT_SECRET }}
+          PREFLIGHT_SSH_KEY: ${{ secrets.AYLA_PREFLIGHT_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$TUNNEL_SERVICE_TOKEN_ID" || -z "$TUNNEL_SERVICE_TOKEN_SECRET" || -z "$PREFLIGHT_SSH_KEY" ]]; then
+            echo 'Configure the three dedicated secrets in ayla-route-preflight first.' >&2
+            exit 64
+          fi
+
+          umask 077
+          d="$(mktemp -d "$RUNNER_TEMP/ayla-preflight.XXXXXXXX")"
+          trap 'rm -rf -- "$d"' EXIT
+          printf '%s\n' "$PREFLIGHT_SSH_KEY" | tr -d '\r' > "$d/key"
+          unset PREFLIGHT_SSH_KEY
+          ssh-keygen -y -f "$d/key" </dev/null >/dev/null
+          printf '%s\n' 'deploy-ayla.msnafterdev.online ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIL7+GymEJ9bSYzTjFiYNsfv1XQPpMaUJ/IPYYUzMqFUL' > "$d/known_hosts"
+          mkdir "$d/home"
+
+          probe() {
+            timeout 25 ssh -F /dev/null -T -i "$d/key" \
+              -o IdentitiesOnly=yes -o IdentityAgent=none -o BatchMode=yes \
+              -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null \
+              -o "UserKnownHostsFile=$d/known_hosts" \
+              -o "ProxyCommand=$RUNNER_TEMP/ayla-cloudflared access ssh --hostname %h" \
+              ayla-ci@deploy-ayla.msnafterdev.online "$1"
+          }
+
+          if ! output="$(probe preflight 2>"$d/ssh-error")" || [[ "$output" != AYLA_CI_PREFLIGHT_OK ]]; then
+            echo 'Authenticated preflight did not return the expected response.' >&2
+            exit 1
+          fi
+          echo 'Authenticated preflight passed.'
+
+          status=0
+          probe id > /dev/null 2>&1 || status=$?
+          if [[ "$status" -ne 126 ]]; then
+            echo 'The server did not explicitly deny the unapproved command.' >&2
+            exit 1
+          fi
+          echo 'Unapproved command denied.'
+
+          status=0
+          ( unset TUNNEL_SERVICE_TOKEN_ID TUNNEL_SERVICE_TOKEN_SECRET; export HOME="$d/home"; probe preflight ) \
+            </dev/null > /dev/null 2>&1 || status=$?
+          if [[ "$status" -ne 255 ]]; then
+            echo 'The connection without an Access token did not fail as expected.' >&2
+            exit 1
+          fi
+          echo 'Connection without token denied.'

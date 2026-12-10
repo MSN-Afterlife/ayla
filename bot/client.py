@@ -180,7 +180,8 @@ def create_bot(settings: Settings) -> commands.Bot:
     setup_lastfm_commands(bot, bot._lastfm)
     setup_interaction_commands(bot, settings)
     setup_level_commands(bot, settings)
-    setup_chat_config_commands(bot, chat_config)
+    if settings.ai_chat_enabled:
+        setup_chat_config_commands(bot, chat_config)
     setup_economy_commands(bot, settings)
     setup_uno_commands(bot, settings)
     setup_bingo_commands(bot)

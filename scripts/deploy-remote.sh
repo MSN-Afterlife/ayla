@@ -44,6 +44,7 @@ release_dir="$app_dir/releases/$release_sha"
 current_link="$app_dir/current"
 previous_release=
 previous_sha=
+rollback_overlay=
 
 require_file() {
   test -f "$1" || { echo "required file missing: $1" >&2; exit 1; }
@@ -86,10 +87,38 @@ require_secure_production_env() {
   }
 }
 
+capture_production_rollback_overlay() {
+  local bot_files api_files base_files candidate
+  bot_files=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project.config_files"}}' ayla-prod-bot)
+  api_files=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project.config_files"}}' ayla-prod-site-api)
+  if [[ -z "$bot_files" || "$bot_files" != "$api_files" ]]; then
+    echo "production containers disagree on their Compose configuration; deployment stopped" >&2
+    return 1
+  fi
+  base_files=${bot_files%%,*}
+  if [[ "$base_files" != "$current_link/deploy/compose.yml" && "$base_files" != "$previous_release/deploy/compose.yml" ]]; then
+    echo "production is not running from the previous release; deployment stopped" >&2
+    return 1
+  fi
+  if [[ "$bot_files" == "$base_files" ]]; then
+    return 0
+  fi
+  candidate="$app_dir/chat-disabled-${previous_sha:0:7}/compose.override.yml"
+  if [[ "$bot_files" != "$base_files,$candidate" || ! -f "$candidate" || "$(realpath -e -- "$candidate")" != "$candidate" || "$(stat -c '%U:%a' -- "$candidate")" != root:644 ]]; then
+    echo "unrecognized production Compose override; deployment stopped" >&2
+    return 1
+  fi
+  rollback_overlay=$candidate
+}
+
 compose() {
   local directory=$1
   local sha=$2
   shift 2
+  local -a files=(-f "$directory/deploy/compose.yml")
+  if [[ "$directory" == "$previous_release" && -n "$rollback_overlay" ]]; then
+    files+=(-f "$rollback_overlay")
+  fi
   AYLA_ENV="$environment" \
   RELEASE_SHA="$sha" \
   DATA_DIR="$data_dir" \
@@ -97,7 +126,7 @@ compose() {
   YOUTUBE_COOKIES_HOST_PATH="$youtube_cookies_host_path" \
   BOT_HOST_PORT="$bot_port" \
   SITE_API_HOST_PORT="$site_api_port" \
-  docker compose --project-name "ayla-$environment" -f "$directory/deploy/compose.yml" "$@"
+  docker compose --project-name "ayla-$environment" "${files[@]}" "$@"
 }
 
 wait_for_health() {
@@ -205,6 +234,13 @@ if test -e "$current_link" || test -L "$current_link"; then
   if [[ ! "$previous_sha" =~ ^[0-9a-f]{40}$ ]] || ! test -d "$previous_release"; then
     echo "current does not point to a valid release" >&2
     exit 1
+  fi
+  if [[ "$previous_sha" == "$release_sha" ]]; then
+    echo "requested release is already active; redeployment stopped" >&2
+    exit 64
+  fi
+  if [[ "$environment" == prod ]]; then
+    capture_production_rollback_overlay
   fi
 fi
 

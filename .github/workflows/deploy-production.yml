@@ -1,69 +1,101 @@
 name: Deploy production
 
 on:
-  push:
-    branches:
-      - main
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Check the private route without publishing, or deploy an approved release
+        type: choice
+        options: [validate, deploy]
+        default: validate
+        required: true
+      release_sha:
+        description: Full SHA of the reviewed main release, approved on Contabo
+        type: string
+        required: false
 
-permissions:
-  contents: read
+permissions: {}
 
 concurrency:
   group: ayla-production-deploy
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   deploy:
-    name: Deploy production to OVH
-    runs-on: ubuntu-latest
+    name: Deploy approved main revision through Contabo tunnel
+    if: github.repository == 'MSN-Afterlife/ayla' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 32
     environment: production
     steps:
-      - name: Check out the pushed revision
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ github.sha }}
-
-      - name: Require a pre-validated OVH host key
-        run: |
-          test -s .github/known_hosts/ovh
-
-      - name: Configure SSH
+      - name: Require the exact reviewed revision
+        if: inputs.operation == 'deploy'
         env:
-          DEPLOY_KEY: ${{ secrets.OVH_DEPLOY_SSH_KEY }}
+          REVIEWED_SHA: ${{ inputs.release_sha }}
         run: |
-          install -d -m 700 ~/.ssh
-          printf '%s\n' "$DEPLOY_KEY" | tr -d '\r' > ~/.ssh/id_ed25519
-          chmod 600 ~/.ssh/id_ed25519
-          ssh-keygen -y -f ~/.ssh/id_ed25519 >/dev/null
-          unset DEPLOY_KEY
-          install -m 600 .github/known_hosts/ovh ~/.ssh/known_hosts
-
-      - name: Package the revision without environment files
+          set -euo pipefail
+          if [[ ! "$REVIEWED_SHA" =~ ^[0-9a-f]{40}$ || "$REVIEWED_SHA" != "$GITHUB_SHA" ]]; then
+            echo 'The reviewed release SHA must match the selected main revision.' >&2
+            exit 64
+          fi
+      - name: Fetch and verify pinned cloudflared
         run: |
-          tar -czf "$RUNNER_TEMP/ayla-${GITHUB_SHA}.tar.gz" \
-            --exclude-vcs \
-            --exclude='.env' \
-            --exclude='.env.*' \
-            .
-
-      - name: Upload release archive
+          set -euo pipefail
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            --retry 2 --max-time 45 --output "$RUNNER_TEMP/ayla-release-cloudflared" \
+            'https://github.com/cloudflare/cloudflared/releases/download/2026.12.0/cloudflared-linux-amd64'
+          printf '%s  %s\n' '55a73f40dfac9bee4a3bde83d8e8ff9364ba35816c4921adca949dc4fb9ba3ef' "$RUNNER_TEMP/ayla-release-cloudflared" | sha256sum --check --status
+          chmod 0700 "$RUNNER_TEMP/ayla-release-cloudflared"
+      - name: Request the approved deployment and await health
         env:
-          OVH_DEPLOY_HOST: ${{ vars.OVH_DEPLOY_HOST }}
-          OVH_DEPLOY_USER: ${{ vars.OVH_DEPLOY_USER }}
-          OVH_DEPLOY_PORT: ${{ vars.OVH_DEPLOY_PORT }}
+          RELEASE_OPERATION: ${{ inputs.operation }}
+          TUNNEL_SERVICE_TOKEN_ID: ${{ secrets.AYLA_RELEASE_ACCESS_CLIENT_ID }}
+          TUNNEL_SERVICE_TOKEN_SECRET: ${{ secrets.AYLA_RELEASE_ACCESS_CLIENT_SECRET }}
+          RELEASE_SSH_KEY: ${{ secrets.AYLA_RELEASE_SSH_KEY }}
         run: |
-          scp -i ~/.ssh/id_ed25519 -P "$OVH_DEPLOY_PORT" \
-            -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.ssh/known_hosts \
-            "$RUNNER_TEMP/ayla-${GITHUB_SHA}.tar.gz" \
-            "$OVH_DEPLOY_USER@$OVH_DEPLOY_HOST:/tmp/ayla-${GITHUB_SHA}.tar.gz"
+          set -euo pipefail
+          for name in TUNNEL_SERVICE_TOKEN_ID TUNNEL_SERVICE_TOKEN_SECRET RELEASE_SSH_KEY; do
+            if [[ -z "${!name}" ]]; then echo 'The dedicated production secrets must be configured first.' >&2; exit 64; fi
+          done
+          umask 077
+          d="$(mktemp -d "$RUNNER_TEMP/ayla-release.XXXXXXXX")"
+          trap 'rm -rf -- "$d"' EXIT
+          printf '%s\n' "$RELEASE_SSH_KEY" | tr -d '\r' > "$d/key"
+          unset RELEASE_SSH_KEY
+          ssh-keygen -y -f "$d/key" </dev/null >/dev/null
+          printf '%s\n' 'release-ayla.msnafterdev.online ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIL7+GymEJ9bSYzTjFiYNsfv1XQPpMaUJ/IPYYUzMqFUL' > "$d/known_hosts"
 
-      - name: Validate and activate release remotely
-        env:
-          OVH_DEPLOY_HOST: ${{ vars.OVH_DEPLOY_HOST }}
-          OVH_DEPLOY_USER: ${{ vars.OVH_DEPLOY_USER }}
-          OVH_DEPLOY_PORT: ${{ vars.OVH_DEPLOY_PORT }}
-        run: |
-          ssh -i ~/.ssh/id_ed25519 -p "$OVH_DEPLOY_PORT" \
-            -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.ssh/known_hosts \
-            "$OVH_DEPLOY_USER@$OVH_DEPLOY_HOST" \
-            "/opt/ayla/scripts/deploy-remote.sh prod ${GITHUB_SHA} /tmp/ayla-${GITHUB_SHA}.tar.gz"
+          call_vps() {
+            timeout 20 ssh -F /dev/null -T -i "$d/key" \
+              -o IdentitiesOnly=yes -o IdentityAgent=none -o BatchMode=yes \
+              -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null \
+              -o "UserKnownHostsFile=$d/known_hosts" \
+              -o "ProxyCommand=$RUNNER_TEMP/ayla-release-cloudflared access ssh --hostname %h" \
+              ayla-release@release-ayla.msnafterdev.online "$1" </dev/null
+          }
+
+          [[ "$(call_vps preflight)" == AYLA_RELEASE_PREFLIGHT_OK ]]
+          case "$RELEASE_OPERATION" in
+            validate)
+              status=0
+              call_vps id >/dev/null 2>&1 || status=$?
+              [[ "$status" -eq 126 ]] || { echo 'Unexpected response to a forbidden command.' >&2; exit 1; }
+              echo 'Private route validated; no release was requested.'
+              exit 0
+              ;;
+            deploy) ;;
+            *) exit 64 ;;
+          esac
+          [[ "$(call_vps "deploy $GITHUB_SHA")" == RELEASE_QUEUED ]]
+          deadline=$((SECONDS + 27*60))
+          while (( SECONDS < deadline )); do
+            status="$(call_vps "status $GITHUB_SHA")" || { sleep 5; continue; }
+            case "$status" in
+              RELEASE_SUCCEEDED) echo 'The approved release passed the server health checks.'; exit 0 ;;
+              RELEASE_FAILED) echo 'The server reported deployment failure. Check the private journal and rollback health.' >&2; exit 1 ;;
+              RELEASE_PENDING) sleep 5 ;;
+              *) echo 'Unexpected deployment status.' >&2; exit 1 ;;
+            esac
+          done
+          echo 'Timeout waiting for deployment status; check the Contabo service before retrying.' >&2
+          exit 1

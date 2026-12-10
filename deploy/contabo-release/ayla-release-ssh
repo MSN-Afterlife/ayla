@@ -1,0 +1,10 @@
+#!/bin/bash
+set -euo pipefail
+if [[ ${SSH_ORIGINAL_COMMAND-} == preflight ]]; then
+    printf '%s\n' AYLA_RELEASE_PREFLIGHT_OK
+    exit 0
+fi
+if [[ ${SSH_ORIGINAL_COMMAND-} =~ ^(deploy|status)\ ([a-f0-9]{40})$ ]]; then
+    exec /usr/bin/sudo -n /usr/local/libexec/ayla-release-gate "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
+fi
+exit 126

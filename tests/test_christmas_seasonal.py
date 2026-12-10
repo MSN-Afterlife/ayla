@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 import sqlite3
 from tempfile import TemporaryDirectory
-from unittest import TestCase
+from unittest import IsolatedAsyncioTestCase, TestCase
 
 from bot.services.christmas import CATALOG, CHRISTMAS
 from bot.services.seasonal import SeasonalStore, SeasonalError
@@ -78,3 +78,45 @@ class ChristmasSeasonalTests(TestCase):
             self.store.buy(CHRISTMAS, MEMBER, "neve", "request-1", after)
         self.assertEqual(self.store.profile(CHRISTMAS, MEMBER, after)["state"], "settlement")
         self.assertTrue(self.store.profile(CHRISTMAS, MEMBER, after)["inventory"])
+
+
+class ChristmasSiteApiTests(IsolatedAsyncioTestCase):
+    async def test_http_and_discord_store_share_daily_claim(self):
+        from unittest.mock import Mock, patch
+        from bot.config import Settings
+        from bot.services.site_api import SiteApiServer
+
+        with TemporaryDirectory() as tmp:
+            db = Path(tmp) / "event.sqlite3"
+            store = SeasonalStore(db)
+            store.initialize()
+            store.seed(CHRISTMAS, "2026-12-15", "2027-01-06", CATALOG, state="scheduled")
+            guild = Mock()
+            api = SiteApiServer(
+                Settings("fake", site_api_key="test-only-token"),
+                lambda: True,
+                seasonal=store,
+                seasonal_guild_provider=lambda: guild,
+            )
+
+            class Request:
+                match_info = {"action": "daily"}
+                parsed = False
+                headers = {}
+
+                async def json(self):
+                    self.parsed = True
+                    return {"discordUserId": MEMBER}
+
+            request = Request()
+            reply = await api._christmas(request)
+            self.assertEqual(reply.status, 401)
+            self.assertFalse(request.parsed)
+            request.headers = {"Authorization": "Bearer test-only-token"}
+            with patch.object(SeasonalStore, "_local_date", return_value="2026-12-20"):
+                result = await api._christmas(request)
+            self.assertEqual(result.status, 200)
+            self.assertEqual(result.headers["Cache-Control"], "no-store")
+            self.assertTrue(store.daily(CHRISTMAS, MEMBER, DAY)["already_claimed"])
+            self.assertEqual(store.profile(CHRISTMAS, MEMBER, DAY)["balance"], 100)
+            guild.get_member.assert_called_once_with(int(MEMBER))

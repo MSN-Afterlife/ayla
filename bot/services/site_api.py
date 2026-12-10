@@ -1,3 +1,4 @@
+import asyncio
 import hmac
 import json
 import mimetypes
@@ -5,6 +6,7 @@ import re
 from collections.abc import Callable
 from pathlib import Path
 
+import discord
 from aiohttp import web
 
 from bot.config import Settings
@@ -15,6 +17,9 @@ from bot.services.economy_write_gate import EconomyWriteRejected
 from bot.services.lastfm_service import LastFmError, LastFmService, safe_page
 from bot.services.minecraft_identity import MinecraftIdentityStore, MinecraftLinkError, valid_internal_token
 from bot.commands.uno import CHAOS_CHARACTERS
+from bot.services.christmas import CHRISTMAS
+from bot.services.seasonal import SeasonalError, SeasonalStore
+from bot.services.seasonal_trees import GLOBAL, SeasonalTrees
 
 
 class SiteApiServer:
@@ -25,8 +30,12 @@ class SiteApiServer:
         lastfm: LastFmService | None = None,
         minecraft_store: MinecraftIdentityStore | None = None,
         write_gate: EconomyWriteGate | None = None,
+        seasonal: SeasonalStore | None = None,
+        seasonal_guild_provider: Callable[[], discord.Guild | None] | None = None,
     ) -> None:
         self._settings = settings
+        self._seasonal = seasonal
+        self._seasonal_guild_provider = seasonal_guild_provider
         self._readiness_check = readiness_check
         self._economy = EconomyService(settings, write_gate=write_gate)
         self._runner: web.AppRunner | None = None
@@ -54,6 +63,7 @@ class SiteApiServer:
         app.router.add_get("/api/uno/monsters/assets/{filename}", self._monster_asset)
         app.router.add_get("/api/admin/uno/monsters/assets/{filename}", self._monster_asset)
         app.router.add_post("/api/daily-ayla", self._daily)
+        app.router.add_post("/api/seasonal/christmas/{action}", self._christmas)
         app.router.add_options("/api/daily-ayla", self._options)
         app.router.add_get("/auth/lastfm/callback", self._lastfm_callback)
         app.router.add_post("/internal/minecraft/link/request", self._minecraft_link_request)
@@ -268,6 +278,70 @@ class SiteApiServer:
         if not self._readiness_check():
             return web.json_response({"ok": False, "status": "starting"}, status=503)
         return web.json_response({"ok": True, "status": "ready"})
+
+    async def _christmas(self, request: web.Request) -> web.Response:
+        def error(code, status):
+            return web.json_response({"ok": False, "error": code}, status=status)
+
+        scheme, _, token = request.headers.get("Authorization", "").partition(" ")
+        expected = self._settings.site_api_key
+        if not expected or self._seasonal is None:
+            return error("event_disabled", 503)
+        if scheme.lower() != "bearer" or not hmac.compare_digest(token.encode(), expected.encode()):
+            return error("unauthorized", 401)
+        try:
+            data = await request.json()
+        except (ValueError, TypeError):
+            return error("invalid_json", 400)
+        member = data.get("discordUserId") if isinstance(data, dict) else None
+        if not isinstance(member, str) or not re.fullmatch(r"[1-9][0-9]{16,19}", member):
+            return error("invalid_discord_user", 400)
+        guild = self._seasonal_guild_provider() if self._seasonal_guild_provider else None
+        if guild is None:
+            return error("guild_unavailable", 503)
+        if guild.get_member(int(member)) is None:
+            try:
+                await guild.fetch_member(int(member))
+            except discord.NotFound:
+                return error("guild_membership_required", 403)
+            except discord.HTTPException:
+                return error("guild_unavailable", 503)
+        action = request.match_info["action"]
+        if action == "purchase":
+            sku = data.get("sku")
+            if not isinstance(sku, str) or not re.fullmatch(r"[a-z0-9-]{1,40}", sku):
+                return error("invalid_item", 400)
+            fn, args = self._seasonal.buy, (member, sku, data.get("requestId"))
+        elif action == "shop":
+            fn, args = self._seasonal.shop, ()
+        elif action in ("profile", "daily"):
+            fn, args = getattr(self._seasonal, action), (member,)
+        elif action not in ("tree", "tree-change"):
+            return error("unknown_action", 404)
+        try:
+            if action in ("tree", "tree-change"):
+                tree = SeasonalTrees(self._seasonal)
+                scope = data.get("scope")
+                if scope not in ("personal", "global"):
+                    return error("invalid_tree_scope", 400)
+                owner = GLOBAL if scope == "global" else data.get("owner", member)
+                if scope == "personal" and (not isinstance(owner, str) or not re.fullmatch(r"[1-9][0-9]{16,19}", owner)):
+                    return error("invalid_tree_owner", 400)
+                if action == "tree":
+                    result = await asyncio.to_thread(tree.read, CHRISTMAS, member, owner)
+                else:
+                    sku = data.get("sku")
+                    if sku is not None and (not isinstance(sku, str) or not re.fullmatch(r"[a-z0-9-]{1,40}", sku)):
+                        return error("invalid_item", 400)
+                    result = await asyncio.to_thread(
+                        tree.change, CHRISTMAS, member, owner, data.get("operation"), data.get("revision"),
+                        row=data.get("row"), col=data.get("col"), sku=sku, zone=data.get("zone"), color=data.get("color"),
+                    )
+            else:
+                result = await asyncio.to_thread(fn, CHRISTMAS, *args)
+        except SeasonalError as exc:
+            return error(exc.code, 409)
+        return web.json_response({"ok": True, **result}, headers={"Cache-Control": "no-store"})
 
     async def _daily(self, request: web.Request) -> web.Response:
         expected_token = self._settings.site_api_key

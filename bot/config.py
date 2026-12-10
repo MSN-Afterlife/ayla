@@ -38,6 +38,11 @@ class Settings:
     task_ai_model: str = "gpt-5.4-mini"
     task_ai_timeout_seconds: float = 120
     levels_database_path: str = "data/levels.sqlite3"
+    christmas_enabled: bool = False
+    seasonal_database_path: str = "data/seasonal.sqlite3"
+    christmas_start: str = "2026-12-15"
+    christmas_end: str = "2027-01-06"
+    christmas_guild_id: int | None = None
     economy_write_gate_state_path: str = "data/economy_write_gate.json"
     profile_background_storage_path: str = "data/profile_backgrounds"
     levels_xp_min: int = 15
@@ -155,6 +160,11 @@ def load_settings() -> Settings:
         task_ai_model=os.getenv("TASK_AI_MODEL", "gpt-5.4-mini"),
         task_ai_timeout_seconds=float(os.getenv("TASK_AI_TIMEOUT_SECONDS", "120")),
         levels_database_path=os.getenv("LEVELS_DATABASE_PATH", "data/levels.sqlite3"),
+        christmas_enabled=os.getenv("CHRISTMAS_ENABLED", "").lower() in {"1", "true", "yes"},
+        seasonal_database_path=os.getenv("SEASONAL_DATABASE_PATH", "data/seasonal.sqlite3"),
+        christmas_start=os.getenv("CHRISTMAS_START", "2026-12-15"),
+        christmas_end=os.getenv("CHRISTMAS_END", "2027-01-06"),
+        christmas_guild_id=int(os.getenv("CHRISTMAS_GUILD_ID", "0") or "0") or None,
         economy_write_gate_state_path=os.getenv("ECONOMY_WRITE_GATE_STATE_PATH", "data/economy_write_gate.json"),
         profile_background_storage_path=os.getenv("PROFILE_BACKGROUND_STORAGE_PATH", "data/profile_backgrounds"),
         levels_xp_min=int(os.getenv("LEVELS_XP_MIN", "15")),

@@ -1,3 +1,5 @@
+from bot.commands.christmas import setup_christmas_commands
+from bot.services.christmas import setup_christmas_store
 import discord
 from discord import app_commands
 from discord.ext import commands
@@ -51,6 +53,7 @@ class AylaBot(commands.Bot):
             settings.moderation_embeds_path,
             settings.moderation_assets_dir,
         )
+        self._seasonal = setup_christmas_store(settings) if settings.christmas_enabled else None
         self._site_api = SiteApiServer(
             settings,
             self.is_ready,
@@ -60,6 +63,8 @@ class AylaBot(commands.Bot):
             moderation_embeds=self._moderation_embeds,
             moderation_service=self._moderation_service,
             bot_info_provider=self._bot_site_info,
+            seasonal=self._seasonal,
+            seasonal_guild_provider=self._seasonal_guild,
             guild_provider=self._select_primary_guild,
             bot_user_id_provider=lambda: self.user.id if self.user else None,
         ) if settings.site_api_enabled else None
@@ -72,6 +77,10 @@ class AylaBot(commands.Bot):
             "guildIconUrl": guild.icon.replace(format="png", size=256).url if guild and guild.icon else None,
             "botAvatarUrl": self.user.display_avatar.replace(format="png", size=256).url if self.user else None,
         }
+
+    def _seasonal_guild(self) -> discord.Guild | None:
+        configured = self._settings.primary_guild_id
+        return self.get_guild(configured) if configured else None
 
     def _select_primary_guild(self) -> discord.Guild | None:
         if self._settings.primary_guild_id:
@@ -171,6 +180,8 @@ def create_bot(settings: Settings) -> commands.Bot:
         print(f"Bot conectado como {bot.user}")
 
     setup_basic_commands(bot)
+    if bot._seasonal is not None:
+        setup_christmas_commands(bot, bot._seasonal)
     setup_presence_commands(bot, settings)
     bot._clickup_service = setup_clickup_commands(bot, settings)
     setup_announcement_commands(bot)

@@ -3,10 +3,16 @@ name: Deploy production
 on:
   workflow_dispatch:
     inputs:
+      operation:
+        description: Check the private route without publishing, or deploy an approved release
+        type: choice
+        options: [validate, deploy]
+        default: validate
+        required: true
       release_sha:
         description: Full SHA of the reviewed main release, approved on Contabo
         type: string
-        required: true
+        required: false
 
 permissions: {}
 
@@ -23,6 +29,7 @@ jobs:
     environment: production
     steps:
       - name: Require the exact reviewed revision
+        if: inputs.operation == 'deploy'
         env:
           REVIEWED_SHA: ${{ inputs.release_sha }}
         run: |
@@ -41,6 +48,7 @@ jobs:
           chmod 0700 "$RUNNER_TEMP/ayla-release-cloudflared"
       - name: Request the approved deployment and await health
         env:
+          RELEASE_OPERATION: ${{ inputs.operation }}
           TUNNEL_SERVICE_TOKEN_ID: ${{ secrets.AYLA_RELEASE_ACCESS_CLIENT_ID }}
           TUNNEL_SERVICE_TOKEN_SECRET: ${{ secrets.AYLA_RELEASE_ACCESS_CLIENT_SECRET }}
           RELEASE_SSH_KEY: ${{ secrets.AYLA_RELEASE_SSH_KEY }}
@@ -67,6 +75,17 @@ jobs:
           }
 
           [[ "$(call_vps preflight)" == AYLA_RELEASE_PREFLIGHT_OK ]]
+          case "$RELEASE_OPERATION" in
+            validate)
+              status=0
+              call_vps id >/dev/null 2>&1 || status=$?
+              [[ "$status" -eq 126 ]] || { echo 'Unexpected response to a forbidden command.' >&2; exit 1; }
+              echo 'Private route validated; no release was requested.'
+              exit 0
+              ;;
+            deploy) ;;
+            *) exit 64 ;;
+          esac
           [[ "$(call_vps "deploy $GITHUB_SHA")" == RELEASE_QUEUED ]]
           deadline=$((SECONDS + 27*60))
           while (( SECONDS < deadline )); do

@@ -8,11 +8,13 @@ Install the reviewed files in this directory as root: `ayla-release-gate` and `a
 
 In GitHub's production environment, restrict deployment branches to `main` and put the three dedicated credentials in `AYLA_RELEASE_ACCESS_CLIENT_ID`, `AYLA_RELEASE_ACCESS_CLIENT_SECRET` and `AYLA_RELEASE_SSH_KEY`. Do not put them in repository-level secrets, a commit, or a workflow log.
 
+First run **Deploy production** from main with `operation=validate`. This uses the final production credentials to verify the tunnel and SSH restrictions without requesting a release or requiring a SHA approval.
+
 ## Per release
 
 1. Review the exact main SHA, verify production health and a restorable database backup, and check whether schema changes are backward-compatible. Do not rely on application rollback to undo writes or migrations.
 2. The operator records the full approved SHA in `/etc/ayla-release/approved-sha` (root:root 0600, written atomically) immediately before dispatch. Do not approve a SHA simply because it is on main. Only one approval is pending at a time.
-3. Dispatch **Deploy production** from main with that exact SHA. The host checks the approval again, consumes it before activation, and reports success only after health checks. Cloudflare SSH reconnects for status; a runner timeout does not cancel the server-side unit.
-4. On failure, check the private VPS journal for the corresponding `ayla-release@<sha>.service`, confirm prior bot/site API health and verify database compatibility. Do not automatically retry or re-approve without reviewing the failure. The separate release engine preserves the recognized production Compose override during application rollback.
+3. Dispatch **Deploy production** from main with `operation=deploy` and that exact SHA. The host checks the approval again, consumes it before activation, and reports success only after health checks. Cloudflare SSH reconnects for status; a runner timeout does not cancel the server-side unit.
+4. On failure, check the private VPS journal for the corresponding `ayla-release@<sha>.service`, confirm prior bot/site API health and verify database compatibility. Re-dispatch of the same SHA is refused, even after reboot. Do not reset a request marker or systemd unit until you have checked its private journal, the active release, and production health. Do not automatically retry or re-approve. The separate release engine preserves the recognized production Compose override during application rollback.
 
 To disable the route quickly, remove any pending approval, disable the dedicated listener, and revoke its Cloudflare Access service token. Do not remove the shared tunnel or its other hostnames.

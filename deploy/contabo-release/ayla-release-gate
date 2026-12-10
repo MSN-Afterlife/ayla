@@ -7,6 +7,7 @@ verb=$1
 sha=$2
 state=/etc/ayla-release
 unit="ayla-release@$sha.service"
+request="$state/request-$sha"
 command_approved() {
     local pinned
     [[ -f "$state/approved-sha" && ! -L "$state/approved-sha" ]] || return 1
@@ -17,20 +18,40 @@ case "$verb" in
     status)
         read_status=$(/usr/bin/systemctl show --property=ActiveState --value "$unit")
         case "$read_status" in
-            active) printf '%s\n' RELEASE_SUCCEEDED ;;
+            active)
+                path=$(/usr/bin/readlink -f /opt/ayla/prod/current || true)
+                live=$(/usr/bin/docker inspect --format '{{.Config.Image}} {{.State.Health.Status}}' ayla-prod-bot ayla-prod-site-api 2>/dev/null || true)
+                expected=$(printf '%s\n%s' "ayla-bot:prod-$sha healthy" "ayla-site-api:prod-$sha healthy")
+                if [[ -f "$request" && "$path" == "/opt/ayla/prod/releases/$sha" && "$live" == "$expected" ]]; then
+                    printf '%s\n' RELEASE_SUCCEEDED
+                else
+                    printf '%s\n' RELEASE_FAILED
+                fi
+                ;;
             failed) printf '%s\n' RELEASE_FAILED ;;
             *) printf '%s\n' RELEASE_PENDING ;;
         esac
         ;;
     deploy)
+        exec 8>"$state/dispatch.lock"
+        /usr/bin/flock -x 8
         if ! command_approved; then printf '%s\n' RELEASE_NOT_AUTHORIZED >&2; exit 77; fi
-        /usr/bin/systemctl start --no-block "$unit"
+        if [[ -e "$request" || -L "$request" || $(/usr/bin/systemctl show --property=ActiveState --value "$unit") != inactive ]]; then
+            printf '%s\n' RELEASE_ALREADY_REQUESTED >&2
+            exit 76
+        fi
+        : > "$request"
+        if ! /usr/bin/systemctl start --no-block "$unit"; then
+            # Keep the marker if dispatch outcome is uncertain; an operator must investigate.
+            printf '%s\n' RELEASE_DISPATCH_FAILED >&2
+            exit 75
+        fi
         printf '%s\n' RELEASE_QUEUED
         ;;
     run)
         exec 9>"$state/deploy.lock"
         /usr/bin/flock -n 9 || exit 75
-        command_approved || exit 77
+        [[ -f "$request" ]] && command_approved || exit 77
         tmp=$(/usr/bin/mktemp -d /var/tmp/ayla-release.XXXXXXXX)
         export HOME="$tmp" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0
         archive="/tmp/ayla-$sha.tar.gz"

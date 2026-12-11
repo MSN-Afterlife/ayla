@@ -148,7 +148,18 @@ class SeasonalStore:
                 WHERE i.event=? AND i.member=? AND i.quantity > 0 ORDER BY k.price,i.sku""",
                 (event, member),
             )
+            # The ledger is append-only: decorations may be removed without losing the achievement.
+            daily, decorated = c.execute("""SELECT
+                EXISTS(SELECT 1 FROM seasonal_ledger WHERE event=? AND member=? AND source='daily'),
+                EXISTS(SELECT 1 FROM seasonal_ledger WHERE event=? AND member=? AND source='activity:decorate')
+                """, (event, member, event, member)).fetchone()
+            badges = []
+            if daily:
+                badges.append({"id": "first-present", "label": "Primeiro presente"})
+            if decorated:
+                badges.append({"id": "first-decoration", "label": "Primeiro enfeite na minha árvore"})
             return {
+                "badges": badges,
                 "state": state, "balance": self._balance(c, event, member),
                 "day": today, "claimed_today": self._previous(c, event, member, "daily", today) is not None,
                 "inventory": [dict(row) for row in inventory],

@@ -1,5 +1,6 @@
 """Versioned tree editor sharing the seasonal inventory transaction."""
 from .seasonal import SeasonalError
+from .seasonal_missions import DECORATION_SOURCE
 
 PALETTE = ("esmeralda", "neve", "aurora", "rosa", "azul")
 ZONES = ("topo", "meio", "base")
@@ -79,7 +80,8 @@ class SeasonalTrees:
         else:
             raise SeasonalError("invalid_tree_operation")
         with self.seasonal.transaction() as c:
-            state = self.seasonal._event(c, event, self.seasonal._local_date(now), require_active=True)
+            day = self.seasonal._local_date(now)
+            state = self.seasonal._event(c, event, day, require_active=True)
             c.execute("INSERT OR IGNORE INTO seasonal_tree(event,owner) VALUES(?,?)", (event, owner))
             if c.execute("SELECT version FROM seasonal_tree WHERE event=? AND owner=?", (event, owner)).fetchone()[0] != revision:
                 raise SeasonalError("tree_changed")
@@ -110,5 +112,7 @@ class SeasonalTrees:
                     if placed >= 12:
                         raise SeasonalError("global_tree_limit")
                 c.execute("INSERT INTO seasonal_decoration VALUES(?,?,?,?,?,?)", (event, owner, row, col, member, sku))
+                if owner == member and self.seasonal._previous(c,event,member,DECORATION_SOURCE,day) is None:
+                    self.seasonal._record(c,event,member,DECORATION_SOURCE,day,0,{"completed": True})
             c.execute("UPDATE seasonal_tree SET version=version+1 WHERE event=? AND owner=?", (event, owner))
             return self._snapshot(c, event, owner, member, state)

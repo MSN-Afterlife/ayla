@@ -1,9 +1,10 @@
 """Lifecycle and catalog operations with an immutable local audit trail."""
 import json
 import re
+import unicodedata
 from datetime import date, datetime, timezone
 
-from .seasonal import SeasonalError
+from .seasonal import RARITY_WEIGHTS, SeasonalError
 
 STATES = {
     "draft": {"scheduled"},
@@ -51,7 +52,7 @@ class SeasonalAdmin:
             s["purchases"] = c.execute("SELECT COUNT(*) FROM seasonal_ledger WHERE event=? AND source='purchase'", (event,)).fetchone()[0]
             s["decorations"] = c.execute("SELECT COUNT(*) FROM seasonal_decoration WHERE event=?", (event,)).fetchone()[0]
             s["catalog"] = [dict(row) for row in c.execute(
-                "SELECT sku,name,price,stock FROM seasonal_catalog WHERE event=? ORDER BY price,sku", (event,))]
+                "SELECT sku,name,rarity,glyph,price,stock FROM seasonal_catalog WHERE event=? ORDER BY price,sku", (event,))]
             s["audit"] = [{**dict(row), "body":json.loads(row["body"])} for row in c.execute(
                 """SELECT revision,actor,operation,body,recorded FROM seasonal_admin_audit
                    WHERE event=? ORDER BY revision DESC LIMIT 15""", (event,))]
@@ -98,17 +99,56 @@ class SeasonalAdmin:
                 c.execute("UPDATE seasonal_event SET state=? WHERE id=?",(target,event))
                 change={"from":previous["state"],"to":target}
             elif operation=="catalog":
-                sku,price,stock=data.get("sku"),data.get("price"),data.get("stock")
                 if frozen:
                     raise SeasonalError("event_locked")
-                if (not isinstance(sku,str) or type(price) is not int or not 1<=price<=100000
-                        or (stock is not None and (type(stock) is not int or not 0<=stock<=100000))):
+                sku = data.get("sku")
+                fields = ("name", "rarity", "glyph", "price", "stock")
+                if (not isinstance(sku,str) or not 1 <= len(sku) <= 64
+                        or not set(data) <= {"sku", "expected_stock", *fields}
+                        or not any(field in data for field in fields)
+                        or ("expected_stock" in data and "stock" not in data)):
                     raise SeasonalError("invalid_catalog_item")
-                old=c.execute("SELECT price,stock FROM seasonal_catalog WHERE event=? AND sku=?",(event,sku)).fetchone()
-                if not old:
+                row = c.execute("""SELECT name,rarity,glyph,price,stock FROM seasonal_catalog
+                    WHERE event=? AND sku=?""", (event,sku)).fetchone()
+                if row is None:
                     raise SeasonalError("item_not_found")
-                c.execute("UPDATE seasonal_catalog SET price=?,stock=? WHERE event=? AND sku=?",(price,stock,event,sku))
-                change={"sku":sku,"from":dict(old),"to":{"price":price,"stock":stock}}
+                old = dict(row)
+                new_item = dict(old)
+                for field in fields:
+                    if field not in data:
+                        continue
+                    value = data[field]
+                    if field == "price":
+                        valid = type(value) is int and 1 <= value <= 100000
+                    elif field == "stock":
+                        valid = value is None or (type(value) is int and 0 <= value <= 100000)
+                        if "expected_stock" in data:
+                            expected = data["expected_stock"]
+                            if expected is not None and (type(expected) is not int or not 0 <= expected <= 100000):
+                                raise SeasonalError("invalid_catalog_item")
+                            if expected != old["stock"]:
+                                raise SeasonalError("catalog_stock_changed")
+                    elif field == "rarity":
+                        valid = isinstance(value,str) and value in RARITY_WEIGHTS
+                    elif field == "name":
+                        if isinstance(value,str):
+                            value = unicodedata.normalize("NFC",value).strip(" ")
+                        valid = (isinstance(value,str) and 1 <= len(value) <= 60 and value.isprintable()
+                                 and not any(ch in value for ch in "@<>*`_|~[]\\"))
+                    else:
+                        # Single printable symbol with optional text/emoji style selector.
+                        valid = (isinstance(value,str) and 1 <= len(value) <= 2
+                                 and unicodedata.category(value[0]) == "So"
+                                 and (len(value) == 1 or value[1] in ("\ufe0e","\ufe0f")))
+                    if not valid:
+                        raise SeasonalError("invalid_catalog_item")
+                    new_item[field] = value
+                if old == new_item:
+                    return previous
+                c.execute("""UPDATE seasonal_catalog SET name=?,rarity=?,glyph=?,price=?,stock=?
+                    WHERE event=? AND sku=?""", (*(new_item[field] for field in fields),event,sku))
+                changed = [field for field in fields if old[field] != new_item[field]]
+                change = {"sku":sku, "from":{f:old[f] for f in changed}, "to":{f:new_item[f] for f in changed}}
             elif operation=="adjust":
                 member,delta,reason=data.get("member"),data.get("delta"),data.get("reason")
                 if previous["state"] not in ("active","settlement"):

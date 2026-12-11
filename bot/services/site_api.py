@@ -25,6 +25,7 @@ from bot.services.seasonal_trees import GLOBAL, SeasonalTrees
 from bot.services.seasonal_social import SeasonalSocial
 from bot.services.seasonal_admin import SeasonalAdmin
 from bot.services.seasonal_mail import SeasonalMail
+from bot.services.seasonal_secret_santa import SeasonalSecretSanta
 
 
 class SiteApiServer:
@@ -434,6 +435,19 @@ class SiteApiServer:
             operation = body.get("operation")
             if operation == "overview":
                 result = await asyncio.to_thread(admin.overview, CHRISTMAS)
+            elif operation in ("santa-overview", "santa-configure", "santa-cancel"):
+                santa = SeasonalSecretSanta(self._seasonal)
+                data = body.get("data")
+                if operation == "santa-configure":
+                    if not isinstance(data, dict):
+                        return error("invalid_santa_dates", 400)
+                    await asyncio.to_thread(santa.configure, CHRISTMAS, actor,
+                                            data.get("drawDay"), data.get("revealDay"))
+                elif operation == "santa-cancel":
+                    if not isinstance(data, dict) or data.get("confirm") is not True:
+                        return error("confirmation_required", 400)
+                    await asyncio.to_thread(santa.cancel, CHRISTMAS, actor)
+                result = await asyncio.to_thread(santa.overview, CHRISTMAS)
             elif operation == "mail-reports":
                 result = await asyncio.to_thread(SeasonalMail(self._seasonal).reports, CHRISTMAS)
             elif operation == "mail-resolve":
@@ -498,8 +512,16 @@ class SiteApiServer:
             fn, args = self._seasonal.shop, ()
         elif action in ("profile", "daily"):
             fn, args = getattr(self._seasonal, action), (member,)
-        elif action not in ("tree", "tree-change", "vote", "gift", "inbox", "ranking", "mail-send", "mail-inbox", "mail-report", "mail-settings"):
+        elif action not in ("tree", "tree-change", "vote", "gift", "inbox", "ranking", "mail-send",
+                            "mail-inbox", "mail-report", "mail-settings", "santa-status",
+                            "santa-enroll", "santa-reserve"):
             return error("unknown_action", 404)
+        def display_name(member_id):
+            if member_id is None:
+                return None
+            discord_member = guild.get_member(int(member_id))
+            return discord_member.display_name[:80] if discord_member else "Membro do MSN"
+
         try:
             if action in ("tree", "tree-change"):
                 tree = SeasonalTrees(self._seasonal)
@@ -521,11 +543,6 @@ class SiteApiServer:
                     )
             elif action in ("vote", "gift", "inbox", "ranking"):
                 social = SeasonalSocial(self._seasonal)
-                def display_name(member_id):
-                    if member_id is None:
-                        return None
-                    discord_member = guild.get_member(int(member_id))
-                    return discord_member.display_name[:80] if discord_member else "Membro do MSN"
                 if action in ("vote", "gift"):
                     recipient = data.get("recipient")
                     if not isinstance(recipient, str) or not re.fullmatch(r"[1-9][0-9]{16,19}", recipient):
@@ -557,6 +574,26 @@ class SiteApiServer:
                     for board in ("collector", "decorator", "spirit"):
                         for entry in result[board]:
                             entry["name"] = display_name(entry.pop("member"))
+            elif action.startswith("santa-"):
+                try:
+                    fresh_member = await guild.fetch_member(int(member))
+                except discord.NotFound:
+                    return error("guild_membership_required", 403)
+                except discord.HTTPException:
+                    return error("guild_unavailable", 503)
+                if fresh_member.bot:
+                    return error("guild_membership_required", 403)
+                santa = SeasonalSecretSanta(self._seasonal)
+                if action == "santa-enroll":
+                    await asyncio.to_thread(santa.enroll, CHRISTMAS, member, data.get("joining"))
+                elif action == "santa-reserve":
+                    await asyncio.to_thread(santa.reserve, CHRISTMAS, member, data.get("sku"),
+                                            data.get("template"), data.get("requestId"))
+                result = await asyncio.to_thread(santa.status, CHRISTMAS, member)
+                if result.get("recipient") is not None:
+                    result["recipient"] = display_name(result["recipient"])
+                if result.get("received") is not None:
+                    result["received"]["giver"] = display_name(result["received"]["giver"])
             elif action.startswith("mail-"):
                 mail = SeasonalMail(self._seasonal)
                 if action == "mail-send":

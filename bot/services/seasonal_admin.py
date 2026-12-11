@@ -81,6 +81,12 @@ class SeasonalAdmin:
                     raise SeasonalError("invalid_date_range")
                 if frozen or previous["state"]=="active":
                     raise SeasonalError("calendar_locked")
+                santa_table = c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='seasonal_santa_round'").fetchone()
+                if santa_table:
+                    santa = c.execute("""SELECT draw_day,reveal_day FROM seasonal_santa_round
+                        WHERE event=? AND state IN ('enrolling','drawn')""", (event,)).fetchone()
+                    if santa and not start.isoformat() < santa["draw_day"] < santa["reveal_day"] <= end.isoformat():
+                        raise SeasonalError("santa_calendar_conflict")
                 c.execute("UPDATE seasonal_event SET start=?,end=? WHERE id=?",(start.isoformat(),end.isoformat(),event))
                 change={"from":[previous["start"],previous["end"]],"to":[start.isoformat(),end.isoformat()]}
             elif operation=="transition":

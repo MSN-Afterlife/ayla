@@ -1,5 +1,10 @@
+import asyncio
+import logging
+
 from bot.commands.christmas import setup_christmas_commands
-from bot.services.christmas import setup_christmas_store
+from bot.services.christmas import CHRISTMAS, setup_christmas_store
+from bot.services.seasonal_secret_santa import SeasonalSecretSanta
+from bot.services.seasonal_mural import ChristmasMural
 import discord
 from discord import app_commands
 from discord.ext import commands
@@ -54,6 +59,11 @@ class AylaBot(commands.Bot):
             settings.moderation_assets_dir,
         )
         self._seasonal = setup_christmas_store(settings) if settings.christmas_enabled else None
+        self._santa_task = None
+        portal = ("https://staging.msnafterlife.com/natal/" if settings.environment == "staging"
+                  else "https://msnafterlife.online/natal/")
+        self._christmas_mural = ChristmasMural(self, self._seasonal, CHRISTMAS, portal) if self._seasonal else None
+        self._mural_task = None
         self._site_api = SiteApiServer(
             settings,
             self.is_ready,
@@ -100,8 +110,41 @@ class AylaBot(commands.Bot):
             music_service.prepare_youtube_cookies()
             await music_service.connect_lavalink()
         self.loop.create_task(start_presence_rotation(self))
+        if self._seasonal is not None and self._santa_task is None:
+            self._santa_task = asyncio.create_task(self._watch_secret_santa())
+        if self._christmas_mural is not None and self._mural_task is None:
+            self._mural_task = asyncio.create_task(self._watch_christmas_mural())
+
+    async def _watch_christmas_mural(self) -> None:
+        await self.wait_until_ready()
+        while not self.is_closed():
+            if self.is_ready():
+                try:
+                    await self._christmas_mural.refresh()
+                except Exception:
+                    logging.getLogger(__name__).exception("Christmas mural refresh failed; will retry")
+            await asyncio.sleep(30)
+
+    async def _watch_secret_santa(self) -> None:
+        await self.wait_until_ready()
+        santa = SeasonalSecretSanta(self._seasonal)
+        while not self.is_closed():
+            if self._seasonal_guild() is not None and self.is_ready():
+                try:
+                    await asyncio.to_thread(santa.advance, CHRISTMAS)
+                except Exception:
+                    logging.getLogger(__name__).exception("Christmas Secret Santa timer failed; will retry")
+            await asyncio.sleep(60)
 
     async def close(self) -> None:
+        if self._mural_task is not None:
+            self._mural_task.cancel()
+            await asyncio.gather(self._mural_task, return_exceptions=True)
+            self._mural_task = None
+        if self._santa_task is not None:
+            self._santa_task.cancel()
+            await asyncio.gather(self._santa_task, return_exceptions=True)
+            self._santa_task = None
         music_service = getattr(self, "_music_service", None)
         if music_service:
             await music_service.close()

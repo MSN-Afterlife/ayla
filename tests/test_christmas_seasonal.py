@@ -1,3 +1,4 @@
+import json
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
@@ -239,3 +240,111 @@ class ChristmasSocialTests(TestCase):
             self.social.gift(CHRISTMAS, MEMBER, OTHER, "neve", "gift-rate-limit", False, DAY)
         rows = self.social.ranking(CHRISTMAS, DAY)["spirit"]
         self.assertEqual(next(r["score"] for r in rows if r["member"]==MEMBER), 2)
+
+
+class ChristmasAdminTests(TestCase):
+    def setUp(self):
+        from bot.services.seasonal_admin import SeasonalAdmin
+        from bot.services.seasonal_trees import SeasonalTrees
+        t=TemporaryDirectory(); self.addCleanup(t.cleanup)
+        self.store=SeasonalStore(Path(t.name)/"event.sqlite3")
+        self.store.initialize()
+        self.store.seed(CHRISTMAS,"2026-12-15","2027-01-06",CATALOG,state="scheduled")
+        SeasonalTrees(self.store).initialize()
+        self.admin=SeasonalAdmin(self.store)
+        self.admin.initialize()
+
+    def test_audit_revision_and_exact_money(self):
+        change=self.admin.apply(CHRISTMAS,OTHER,"adjust",0,{"member":MEMBER,"delta":100,"reason":"Correção de teste"},DAY)
+        self.assertEqual(change["revision"],1)
+        with self.assertRaisesRegex(SeasonalError,"settings_changed"):
+            self.admin.apply(CHRISTMAS,OTHER,"adjust",0,{"member":MEMBER,"delta":100,"reason":"Replay de teste"},DAY)
+        with self.assertRaisesRegex(SeasonalError,"insufficient_flakes"):
+            self.admin.apply(CHRISTMAS,OTHER,"adjust",1,{"member":MEMBER,"delta":-101,"reason":"Prêmio duplicado"},DAY)
+        self.assertEqual(self.store.profile(CHRISTMAS,MEMBER,DAY)["balance"],100)
+        got=self.admin.overview(CHRISTMAS,DAY)
+        self.assertEqual(len(got["audit"]),1)
+        self.assertEqual(got["audit"][0]["actor"],OTHER)
+
+    def test_freeze_and_archive_keep_history_readable(self):
+        self.store.daily(CHRISTMAS,MEMBER,DAY)
+        state=self.admin.apply(CHRISTMAS,OTHER,"transition",0,{"state":"settlement"},DAY)
+        self.assertEqual(state["state"],"settlement")
+        archived=self.admin.apply(CHRISTMAS,OTHER,"transition",1,{"state":"archived"},DAY)
+        self.assertEqual(archived["state"],"archived")
+        with self.assertRaisesRegex(SeasonalError,"event_not_active"):
+            self.store.buy(CHRISTMAS,MEMBER,"neve","frozen-shop",DAY)
+        self.assertEqual(self.store.profile(CHRISTMAS,MEMBER,DAY)["balance"],100)
+
+    def test_calendar_can_be_changed_before_opening(self):
+        before=datetime(2026,12,10,12,tzinfo=UTC)
+        with self.assertRaisesRegex(SeasonalError,"invalid_date_range"):
+            self.admin.apply(CHRISTMAS,OTHER,"calendar",0,{"start":"2026-12-19","end":"2026-12-10"},before)
+        result=self.admin.apply(CHRISTMAS,OTHER,"calendar",0,{"start":"2026-12-14","end":"2027-01-03"},before)
+        self.assertEqual((result["start"],result["state"]),("2026-12-14","scheduled"))
+
+
+class ChristmasAdminApiTests(IsolatedAsyncioTestCase):
+    async def test_requires_independent_key_and_live_admin_permission(self):
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+        from bot.config import Settings
+        from bot.services.christmas import setup_christmas_store
+        from bot.services.site_api import SiteApiServer
+
+        with TemporaryDirectory() as tmp:
+            settings=Settings("fake",christmas_site_api_key="player-key",christmas_admin_api_key="admin-key",
+                              seasonal_database_path=str(Path(tmp)/"event.sqlite3"))
+            target=SimpleNamespace(bot=False,guild_permissions=SimpleNamespace(manage_guild=False))
+            guild=SimpleNamespace(fetch_member=AsyncMock(return_value=target))
+            api=SiteApiServer(settings,lambda:True,seasonal=setup_christmas_store(settings),seasonal_guild_provider=lambda:guild)
+            req=SimpleNamespace(headers={"Authorization":"Bearer player-key"},
+                                json=AsyncMock(return_value={"operation":"overview","discordUserId":MEMBER}))
+            self.assertEqual((await api._christmas_admin(req)).status,401)
+            guild.fetch_member.assert_not_called()
+            req.headers={"Authorization":"Bearer admin-key"}
+            self.assertEqual((await api._christmas_admin(req)).status,403)
+            target.guild_permissions.manage_guild=True
+            result=await api._christmas_admin(req)
+            self.assertEqual(result.status,200)
+            self.assertEqual(result.headers["Cache-Control"],"no-store")
+            self.assertEqual(len(json.loads(result.text)["catalog"]),25)
+
+
+class ChristmasMailTests(TestCase):
+    def setUp(self):
+        from bot.services.christmas import setup_christmas_store
+        from bot.services.seasonal_mail import SeasonalMail
+        from bot.config import Settings
+        t=TemporaryDirectory();self.addCleanup(t.cleanup)
+        s=Settings("fake",seasonal_database_path=str(Path(t.name)/"mail.sqlite3"))
+        self.mail=SeasonalMail(setup_christmas_store(s))
+
+    def test_scheduled_anonymous_mail_is_owned_and_reportable(self):
+        day_later=datetime(2026,12,21,12,tzinfo=UTC)
+        self.mail.send(CHRISTMAS,MEMBER,OTHER,"msn","Um cartão do MSN","2026-12-21",True,"mail-once",DAY)
+        self.assertTrue(self.mail.send(CHRISTMAS,MEMBER,OTHER,"msn","Um cartão do MSN","2026-12-21",True,"mail-once",DAY)["already_sent"])
+        self.assertEqual(self.mail.inbox(CHRISTMAS,OTHER,DAY)["cards"],[])
+        cards=self.mail.inbox(CHRISTMAS,OTHER,day_later)["cards"]
+        self.assertEqual(len(cards),1)
+        self.assertIsNone(cards[0]["sender"])
+        with self.assertRaisesRegex(SeasonalError,"card_not_found"):
+            self.mail.report(CHRISTMAS,MEMBER,cards[0]["id"],day_later)
+        self.mail.report(CHRISTMAS,OTHER,cards[0]["id"],day_later)
+        self.assertEqual(self.mail.inbox(CHRISTMAS,OTHER,day_later)["cards"],[])
+        found=self.mail.reports(CHRISTMAS,day_later)["reports"]
+        self.assertEqual(found[0]["sender"],MEMBER)
+        self.assertTrue(self.mail.resolve(CHRISTMAS,MEMBER,cards[0]["id"],"remove",day_later)["resolved"])
+        self.assertEqual(self.mail.reports(CHRISTMAS,day_later)["reports"],[])
+
+    def test_optout_text_filter_and_rate_limit(self):
+        self.mail.preferences(CHRISTMAS,OTHER,False,DAY)
+        with self.assertRaisesRegex(SeasonalError,"mail_unavailable"):
+            self.mail.send(CHRISTMAS,MEMBER,OTHER,"neve",None,None,False,"blocked-mail",DAY)
+        self.mail.preferences(CHRISTMAS,OTHER,True,DAY)
+        with self.assertRaisesRegex(SeasonalError,"invalid_card_message"):
+            self.mail.send(CHRISTMAS,MEMBER,OTHER,"neve","https://example.invalid",None,False,"link-message",DAY)
+        for i in range(3):
+            self.mail.send(CHRISTMAS,MEMBER,OTHER,"neve",None,None,False,f"mail-item-{i}",DAY)
+        with self.assertRaisesRegex(SeasonalError,"card_daily_limit"):
+            self.mail.send(CHRISTMAS,MEMBER,OTHER,"neve",None,None,False,"fourth-item",DAY)

@@ -6,6 +6,7 @@ from discord import app_commands
 from bot.services.christmas import CHRISTMAS
 from bot.services.seasonal import SeasonalError
 from bot.services.seasonal_missions import MISSIONS, SeasonalMissions
+from bot.services.seasonal_trades import SeasonalTrades
 from bot.services.seasonal_trees import GLOBAL, SeasonalTrees
 from bot.services.seasonal_social import SeasonalSocial
 from bot.services.seasonal_mail import SeasonalMail
@@ -31,6 +32,15 @@ ERRORS = {
     "card_not_found": "Não encontrei esse cartão entre os que você recebeu.",
     "invalid_mission": "Não encontrei essa missão.",
     "mission_incomplete": "Termine a missão antes de resgatar.",
+    "trade_item_unavailable": "Um dos enfeites não está mais livre. Nenhum item foi trocado.",
+    "trade_closed": "Essa proposta já foi encerrada ou passou do prazo.",
+    "trade_not_found": "Não encontrei essa proposta para você.",
+    "trade_self": "Escolha outro membro para trocar.",
+    "trade_already_proposed": "Já existe uma proposta igual pendente.",
+    "trade_inbox_limit": "Essa pessoa já tem muitas propostas pendentes.",
+    "trade_open_limit": "Você já tem cinco propostas pendentes.",
+    "trade_daily_limit": "Você atingiu o limite de oito propostas de hoje.",
+    "invalid_trade": "Informe dois enfeites diferentes e uma proposta válida.",
     "santa_not_configured": "O amigo secreto ainda não foi configurado.",
     "santa_enrollment_closed": "As inscrições já encerraram.",
     "santa_not_participant": "Você não está inscrito nesse sorteio.",
@@ -301,6 +311,67 @@ def setup_christmas_commands(bot, store):
             await interaction.followup.send("🎁 Presente guardado para a revelação.", ephemeral=True)
 
     natal.add_command(amigo)
+    trades = SeasonalTrades(store)
+    trocar = app_commands.Group(name="trocar", description="Troque enfeites com outro membro", parent=natal)
+    trade_states = {"pending":"Pendente","accepted":"Aceita","cancelled":"Cancelada",
+                    "declined":"Recusada","expired":"Expirada"}
+    async def trade_peer(guild, peer):
+        try:
+            return not (await guild.fetch_member(int(peer))).bot
+        except discord.HTTPException:
+            return False
+
+    def trade_line(row, actor, guild):
+        peer = row["recipient"] if row["sender"] == actor else row["sender"]
+        member = guild.get_member(int(peer))
+        def label(value):
+            return discord.utils.escape_mentions(discord.utils.escape_markdown(value[:36]))
+        name = label(member.display_name if member else "Membro do MSN")
+        offered=label(row["offered_name"])
+        requested=label(row["requested_name"])
+        return f"#{row['id']} · {name} · {offered} → {requested} · {trade_states[row['state']]}"
+
+    @trocar.command(name="ver", description="Veja suas propostas recebidas e enviadas")
+    async def ver_trocas(interaction:discord.Interaction):
+        actor=str(interaction.user.id)
+        rows=await execute(interaction,trades.view,actor)
+        if rows:
+            def lines(key):
+                return "\n".join(trade_line(row,actor,interaction.guild) for row in rows[key][:3]) or "Nenhuma."
+            await interaction.followup.send(f"**Recebidas**\n{lines('incoming')}\n\n**Enviadas**\n{lines('outgoing')}\nVeja mais no site do Natal.",
+                ephemeral=True,allowed_mentions=discord.AllowedMentions.none())
+
+    @trocar.command(name="propor", description="Ofereça um enfeite livre por outro")
+    async def propor_troca(interaction:discord.Interaction, membro:discord.Member, ofereco:str, quero:str):
+        await interaction.response.defer(ephemeral=True,thinking=True)
+        if not await trade_peer(interaction.guild,membro.id):
+            await interaction.followup.send("Escolha outro membro atual do servidor.",ephemeral=True)
+            return
+        try:
+            row=await asyncio.to_thread(trades.propose,CHRISTMAS,str(interaction.user.id),str(membro.id),ofereco,quero,str(interaction.id))
+            message=f"Proposta #{row['id']} registrada. A outra pessoa pode ver em /natal trocar ver e precisa aceitar."
+        except SeasonalError as exc:
+            message=ERRORS.get(exc.code,"Não consegui criar essa proposta.")
+        await interaction.followup.send(message,ephemeral=True,allowed_mentions=discord.AllowedMentions.none())
+
+    @trocar.command(name="responder", description="Aceite, recuse ou cancele pelo número da proposta")
+    @app_commands.choices(acao=[app_commands.Choice(name="Aceitar",value="accept"),
+        app_commands.Choice(name="Recusar",value="decline"),app_commands.Choice(name="Cancelar",value="cancel")])
+    async def responder_troca(interaction:discord.Interaction, proposta:int, acao:app_commands.Choice[str]):
+        actor=str(interaction.user.id)
+        await interaction.response.defer(ephemeral=True,thinking=True)
+        try:
+            if acao.value=="accept":
+                peer=await asyncio.to_thread(trades.sender_for_accept,CHRISTMAS,actor,proposta)
+                if not await trade_peer(interaction.guild,peer):
+                    await interaction.followup.send("A outra pessoa não está disponível no servidor.",ephemeral=True)
+                    return
+            row=await asyncio.to_thread(trades.decide,CHRISTMAS,actor,proposta,acao.value)
+            message=f"Proposta #{row['id']} · {trade_states[row['state']]}."
+        except SeasonalError as exc:
+            message=ERRORS.get(exc.code,"Não consegui responder a proposta.")
+        await interaction.followup.send(message,ephemeral=True,allowed_mentions=discord.AllowedMentions.none())
+
     mural_service = getattr(bot, "_christmas_mural", None)
     if mural_service is not None:
         mural = ChristmasGroup(name="mural", description="Moderação: publique e atualize a árvore comunitária")

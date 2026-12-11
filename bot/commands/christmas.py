@@ -9,6 +9,7 @@ from bot.services.seasonal_missions import MISSIONS, SeasonalMissions
 from bot.services.seasonal_trades import SeasonalTrades
 from bot.services.seasonal_trees import GLOBAL, SeasonalTrees
 from bot.services.seasonal_social import SeasonalSocial
+from bot.services.seasonal_gift_schedule import SeasonalGiftSchedule
 from bot.services.seasonal_mail import SeasonalMail
 from bot.services.seasonal_secret_santa import SeasonalSecretSanta
 from bot.services.seasonal_tree_image import render_tree
@@ -176,10 +177,20 @@ def setup_christmas_commands(bot, store):
             await interaction.followup.send(text, ephemeral=True)
 
     @natal.command(name="presentear", description="Envie um enfeite livre do seu inventário")
+    @app_commands.describe(entregar_em="Opcional: data futura em AAAA-MM-DD, no horário de Brasília")
     async def presentear(interaction: discord.Interaction, membro: discord.Member, enfeite: str,
-                          anonimo: bool = False):
+                          anonimo: bool = False, entregar_em: str | None = None):
         if membro.bot:
             await interaction.response.send_message("Escolha um membro do evento.", ephemeral=True)
+            return
+        if entregar_em:
+            result = await execute(interaction, SeasonalGiftSchedule(store).reserve, str(interaction.user.id),
+                                   str(membro.id),enfeite,str(interaction.id),entregar_em,anonimo)
+            if result:
+                await interaction.followup.send(
+                    f"🎁 Enfeite reservado para {result['day']}. Você pode cancelar no site até a data da entrega.",
+                    ephemeral=True, allowed_mentions=discord.AllowedMentions.none(),
+                )
             return
         result = await execute(interaction, SeasonalSocial(store).gift, str(interaction.user.id),
                                str(membro.id), enfeite, str(interaction.id), anonimo)

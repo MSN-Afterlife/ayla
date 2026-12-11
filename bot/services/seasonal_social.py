@@ -1,5 +1,6 @@
 """Seasonal ranking, voting and direct gifts; does not access regular economy."""
 from .seasonal import SeasonalError
+from .seasonal_gift_schedule import SeasonalGiftSchedule
 
 DDL = (
     """CREATE TABLE IF NOT EXISTS seasonal_vote(
@@ -25,11 +26,11 @@ class SeasonalSocial:
 
     def initialize(self):
         with self.store.transaction() as c:
-            if c.execute("SELECT 1 FROM seasonal_schema_version WHERE version=3").fetchone():
-                return
-            for statement in DDL:
-                c.execute(statement)
-            c.execute("INSERT INTO seasonal_schema_version VALUES(3)")
+            if not c.execute("SELECT 1 FROM seasonal_schema_version WHERE version=3").fetchone():
+                for statement in DDL:
+                    c.execute(statement)
+                c.execute("INSERT INTO seasonal_schema_version VALUES(3)")
+        SeasonalGiftSchedule(self.store).initialize()
 
     def vote(self, event, voter, candidate, now=None):
         if voter == candidate:
@@ -57,14 +58,16 @@ class SeasonalSocial:
         anonymous = anonymous_gift is True
         with self.store.transaction() as c:
             self.store._event(c, event, day, require_active=True)
+            if c.execute("SELECT 1 FROM seasonal_gift_schedule WHERE event=? AND sender=? AND request=?",
+                         (event,sender,request)).fetchone():
+                raise SeasonalError("request_conflict")
             prior = c.execute("SELECT recipient,sku,anonymous FROM seasonal_gift WHERE event=? AND sender=? AND request=?",
                               (event, sender, request)).fetchone()
             if prior is not None:
                 if (prior["recipient"], prior["sku"], bool(prior["anonymous"])) != (recipient, sku, anonymous):
                     raise SeasonalError("request_conflict")
                 return {"sku": sku, "already_sent": True}
-            count = c.execute("SELECT COUNT(*) FROM seasonal_gift WHERE event=? AND sender=? AND recorded_day=?",
-                              (event, sender, day)).fetchone()[0]
+            count = SeasonalGiftSchedule._count(c,event,sender,day)
             if count >= 5:
                 raise SeasonalError("gift_daily_limit")
             used = c.execute("SELECT COUNT(*) FROM seasonal_decoration WHERE event=? AND member=? AND sku=?",

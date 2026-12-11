@@ -12,6 +12,9 @@ from zoneinfo import ZoneInfo
 BRASILIA = ZoneInfo("America/Sao_Paulo")
 RARITY_WEIGHTS = {"comum": 50, "incomum": 26, "raro": 13, "épico": 7, "lendário": 3, "mítico": 1}
 
+DEFAULT_DAILY_COINS = 100
+DEFAULT_CHRISTMAS_COINS = 250
+
 class SeasonalError(Exception):
     def __init__(self, code):
         self.code = code
@@ -43,6 +46,10 @@ class SeasonalStore:
                 """CREATE TABLE IF NOT EXISTS seasonal_event(
                     id TEXT PRIMARY KEY, start TEXT NOT NULL, end TEXT NOT NULL,
                     state TEXT NOT NULL CHECK(state IN ('draft','scheduled','active','settlement','archived')))""",
+                """CREATE TABLE IF NOT EXISTS seasonal_daily_rule(
+                    event TEXT PRIMARY KEY REFERENCES seasonal_event(id),
+                    weights TEXT NOT NULL, daily_coins INTEGER NOT NULL CHECK(daily_coins BETWEEN 1 AND 10000),
+                    christmas_coins INTEGER NOT NULL CHECK(christmas_coins BETWEEN daily_coins AND 10000))""",
                 """CREATE TABLE IF NOT EXISTS seasonal_catalog(
                     event TEXT NOT NULL REFERENCES seasonal_event(id), sku TEXT NOT NULL,
                     name TEXT NOT NULL, rarity TEXT NOT NULL, glyph TEXT NOT NULL,
@@ -155,6 +162,13 @@ class SeasonalStore:
                 (event,),
             )]}
 
+    @staticmethod
+    def _daily_rules(c, event):
+        row = c.execute("SELECT weights,daily_coins,christmas_coins FROM seasonal_daily_rule WHERE event=?", (event,)).fetchone()
+        if row is None:
+            return {"weights":dict(RARITY_WEIGHTS), "dailyCoins":DEFAULT_DAILY_COINS, "christmasCoins":DEFAULT_CHRISTMAS_COINS}
+        return {"weights":json.loads(row["weights"]), "dailyCoins":row["daily_coins"], "christmasCoins":row["christmas_coins"]}
+
     def daily(self, event, member, now=None):
         today = self._local_date(now)
         with self.transaction() as c:
@@ -168,11 +182,14 @@ class SeasonalStore:
             if not options:
                 raise SeasonalError("catalog_empty")
             christmas = date.fromisoformat(today).strftime("%m-%d") == "12-25"
+            rules = self._daily_rules(c,event)
             available = {r["rarity"] for r in options}
-            weights = {k: w for k, w in RARITY_WEIGHTS.items()
+            weights = {k: w for k, w in rules["weights"].items()
                        if k in available and (not christmas or k in ("épico", "lendário", "mítico"))}
             if not weights:
-                weights = {k: w for k,w in RARITY_WEIGHTS.items() if k in available}
+                weights = {k: w for k,w in rules["weights"].items() if k in available}
+            if not weights:
+                raise SeasonalError("catalog_empty")
             draw = secrets.randbelow(sum(weights.values()))
             for rarity, weight in weights.items():
                 if draw < weight:
@@ -180,7 +197,7 @@ class SeasonalStore:
                 draw -= weight
             items = [r for r in options if r["rarity"] == rarity]
             item = dict(secrets.choice(items))
-            coins = 250 if christmas else 100
+            coins = rules["christmasCoins"] if christmas else rules["dailyCoins"]
             c.execute(
                 """INSERT INTO seasonal_wallet VALUES(?,?,?)
                 ON CONFLICT(event,member) DO UPDATE SET balance=balance+excluded.balance""",

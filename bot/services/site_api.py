@@ -402,7 +402,7 @@ class SiteApiServer:
             return web.json_response({"ok": False, "error": code}, status=status)
 
         scheme, _, token = request.headers.get("Authorization", "").partition(" ")
-        expected = self._settings.site_api_key
+        expected = self._settings.christmas_site_api_key or self._settings.site_api_key
         if not expected or self._seasonal is None:
             return error("event_disabled", 503)
         if scheme.lower() != "bearer" or not hmac.compare_digest(token.encode(), expected.encode()):

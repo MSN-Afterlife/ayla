@@ -93,7 +93,7 @@ class ChristmasSiteApiTests(IsolatedAsyncioTestCase):
             store.seed(CHRISTMAS, "2026-12-15", "2027-01-06", CATALOG, state="scheduled")
             guild = Mock()
             api = SiteApiServer(
-                Settings("fake", site_api_key="test-only-token"),
+                Settings("fake", site_api_key="shared-other-endpoints", christmas_site_api_key="test-only-token"),
                 lambda: True,
                 seasonal=store,
                 seasonal_guild_provider=lambda: guild,
@@ -112,6 +112,8 @@ class ChristmasSiteApiTests(IsolatedAsyncioTestCase):
             reply = await api._christmas(request)
             self.assertEqual(reply.status, 401)
             self.assertFalse(request.parsed)
+            request.headers = {"Authorization": "Bearer shared-other-endpoints"}
+            self.assertEqual((await api._christmas(request)).status, 401)
             request.headers = {"Authorization": "Bearer test-only-token"}
             with patch.object(SeasonalStore, "_local_date", return_value="2026-12-20"):
                 result = await api._christmas(request)

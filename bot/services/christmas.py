@@ -5,6 +5,7 @@ from .seasonal_social import SeasonalSocial
 from .seasonal_admin import SeasonalAdmin
 from .seasonal_mail import SeasonalMail
 from .seasonal_secret_santa import SeasonalSecretSanta
+from .seasonal_mural import MuralConfig
 
 CHRISTMAS = "christmas-live-2026"
 CATALOG = (
@@ -43,5 +44,6 @@ def setup_christmas_store(settings):
     SeasonalAdmin(store).initialize()
     SeasonalMail(store).initialize()
     SeasonalSecretSanta(store).initialize()
+    MuralConfig(store).initialize()
     store.seed(CHRISTMAS, settings.christmas_start, settings.christmas_end, CATALOG, state="scheduled")
     return store

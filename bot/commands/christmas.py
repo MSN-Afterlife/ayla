@@ -274,4 +274,39 @@ def setup_christmas_commands(bot, store):
             await interaction.followup.send("🎁 Presente guardado para a revelação.", ephemeral=True)
 
     natal.add_command(amigo)
+    mural_service = getattr(bot, "_christmas_mural", None)
+    if mural_service is not None:
+        mural = ChristmasGroup(name="mural", description="Moderação: publique e atualize a árvore comunitária")
+
+        @mural.command(name="publicar", description="Publique e fixe o mural da árvore no canal selecionado")
+        async def publish_mural(interaction: discord.Interaction, canal: discord.TextChannel):
+            if not interaction.permissions.manage_guild:
+                await interaction.response.send_message("Só quem gerencia o servidor pode configurar o mural.", ephemeral=True)
+                return
+            await interaction.response.defer(ephemeral=True, thinking=True)
+            try:
+                address = await mural_service.publish(canal, interaction.user.id)
+                message = f"Mural publicado e fixado: {address}"
+            except SeasonalError as exc:
+                message = ("Já existe um mural ativo. Desative-o antes de mudar de canal."
+                           if exc.code == "mural_already_configured" else "Escolha um canal de texto do servidor do evento.")
+            except discord.HTTPException:
+                message = "Não consegui publicar e fixar o mural. Confira se a Ayla pode acessar, enviar imagens e fixar no canal."
+            await interaction.followup.send(message, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+        @mural.command(name="desativar", description="Pare as atualizações e desafixe o mural antigo, sem apagá-lo")
+        async def stop_mural(interaction: discord.Interaction):
+            if not interaction.permissions.manage_guild:
+                await interaction.response.send_message("Só quem gerencia o servidor pode desativar o mural.", ephemeral=True)
+                return
+            await interaction.response.defer(ephemeral=True, thinking=True)
+            try:
+                changed = await mural_service.stop(interaction.user.id)
+                message = ("Atualizações desativadas. O post antigo não foi apagado."
+                           if changed else "Não há mural ativo.")
+            except (SeasonalError, discord.HTTPException):
+                message = "Não consegui desativar o mural agora. Tente de novo."
+            await interaction.followup.send(message, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+        natal.add_command(mural)
     bot.tree.add_command(natal)

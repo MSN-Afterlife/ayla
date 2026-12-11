@@ -1,6 +1,7 @@
 """Seed and presentation defaults for Christmas Live 2026."""
 from .seasonal import SeasonalStore
 from .seasonal_trees import SeasonalTrees
+from .seasonal_social import SeasonalSocial
 
 CHRISTMAS = "christmas-live-2026"
 CATALOG = (
@@ -35,5 +36,6 @@ def setup_christmas_store(settings):
     store = SeasonalStore(settings.seasonal_database_path)
     store.initialize()
     SeasonalTrees(store).initialize()
+    SeasonalSocial(store).initialize()
     store.seed(CHRISTMAS, settings.christmas_start, settings.christmas_end, CATALOG, state="scheduled")
     return store

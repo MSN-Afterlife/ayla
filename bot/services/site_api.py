@@ -22,6 +22,7 @@ from bot.services.seasonal import SeasonalError, SeasonalStore
 from bot.services.seasonal_trees import GLOBAL, SeasonalTrees
 from bot.services.seasonal_social import SeasonalSocial
 from bot.services.seasonal_gift_schedule import SeasonalGiftSchedule
+from bot.services.seasonal_history import SeasonalHistory
 from bot.services.seasonal_admin import SeasonalAdmin
 from bot.services.seasonal_mail import SeasonalMail
 from bot.services.seasonal_secret_santa import SeasonalSecretSanta
@@ -398,6 +399,8 @@ class SiteApiServer:
             fn, args = self._seasonal.shop, ()
         elif action in ("profile", "daily"):
             fn, args = getattr(self._seasonal, action), (member,)
+        elif action == "wallet-history":
+            fn, args = SeasonalHistory(self._seasonal).read, (member,)
         elif action not in ("tree", "tree-change", "vote", "gift", "inbox", "ranking", "mail-send",
                             "mail-inbox", "mail-report", "mail-settings", "santa-status",
                             "santa-enroll", "santa-reserve", "mission-status", "mission-claim",

@@ -2,6 +2,7 @@
 import asyncio
 from dataclasses import dataclass
 import logging
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import discord
 
@@ -76,16 +77,19 @@ class ChristmasMural:
         self.cfg = MuralConfig(store)
         self.tree = SeasonalTrees(store)
         self.event = event
-        self.portal = portal
+        url = urlsplit(portal)
+        search = [(key,value) for key,value in parse_qsl(url.query, keep_blank_values=True) if key != "arvore"]
+        self.community_portal = urlunsplit(url._replace(query=urlencode([*search, ("arvore", "msn")])))
         self.lock = asyncio.Lock()
 
     def _embed(self, tree):
         label = {"draft": "Em preparação", "scheduled": "Abre em breve", "active": "Aberto",
                  "settlement": "Encerrado", "archived": "Arquivado"}.get(tree["state"], "Indisponível")
         capacity = tree["height"] ** 2
+        action = "Decorar a árvore do MSN" if tree["state"] == "active" else "Ver a árvore do MSN"
         embed = discord.Embed(title="🎄 Árvore comunitária do MSN",
-            url=self.portal, description=f"**{label}** · {len(tree['placements'])}/{capacity} enfeites. "
-            "Abra a central e selecione a árvore comunitária para decorar.",
+            url=self.community_portal, description=f"**{label}** · {len(tree['placements'])}/{capacity} enfeites.\n"
+            f"[{action}]({self.community_portal})",
             color=0x43A897)
         embed.set_image(url="attachment://arvore-msn.png")
         return embed

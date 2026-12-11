@@ -1,5 +1,9 @@
+import asyncio
+import logging
+
 from bot.commands.christmas import setup_christmas_commands
-from bot.services.christmas import setup_christmas_store
+from bot.services.christmas import CHRISTMAS, setup_christmas_store
+from bot.services.seasonal_secret_santa import SeasonalSecretSanta
 import discord
 from discord import app_commands
 from discord.ext import commands
@@ -47,6 +51,7 @@ class AylaBot(commands.Bot):
         self._lastfm_scrobbler = LastFmScrobbler(self._lastfm)
         self._minecraft_identity_store = MinecraftIdentityStore(settings)
         self._seasonal = setup_christmas_store(settings) if settings.christmas_enabled else None
+        self._santa_task = None
         self._site_api = SiteApiServer(
             settings,
             self.is_ready,
@@ -69,8 +74,25 @@ class AylaBot(commands.Bot):
             music_service.prepare_youtube_cookies()
             await music_service.connect_lavalink()
         self.loop.create_task(start_presence_rotation(self))
+        if self._seasonal is not None and self._santa_task is None:
+            self._santa_task = asyncio.create_task(self._watch_secret_santa())
+
+    async def _watch_secret_santa(self) -> None:
+        await self.wait_until_ready()
+        santa = SeasonalSecretSanta(self._seasonal)
+        while not self.is_closed():
+            if self._seasonal_guild() is not None and self.is_ready():
+                try:
+                    await asyncio.to_thread(santa.advance, CHRISTMAS)
+                except Exception:
+                    logging.getLogger(__name__).exception("Christmas Secret Santa timer failed; will retry")
+            await asyncio.sleep(60)
 
     async def close(self) -> None:
+        if self._santa_task is not None:
+            self._santa_task.cancel()
+            await asyncio.gather(self._santa_task, return_exceptions=True)
+            self._santa_task = None
         music_service = getattr(self, "_music_service", None)
         if music_service:
             await music_service.close()

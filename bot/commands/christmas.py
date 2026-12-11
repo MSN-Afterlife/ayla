@@ -8,6 +8,7 @@ from bot.services.seasonal import SeasonalError
 from bot.services.seasonal_trees import GLOBAL, SeasonalTrees
 from bot.services.seasonal_social import SeasonalSocial
 from bot.services.seasonal_mail import SeasonalMail
+from bot.services.seasonal_secret_santa import SeasonalSecretSanta
 from bot.services.seasonal_tree_image import render_tree
 
 ERRORS = {
@@ -27,6 +28,13 @@ ERRORS = {
     "card_daily_limit": "Você já enviou três cartões hoje.",
     "self_card": "Escolha outro membro pra mandar o cartão.",
     "card_not_found": "Não encontrei esse cartão entre os que você recebeu.",
+    "santa_not_configured": "O amigo secreto ainda não foi configurado.",
+    "santa_enrollment_closed": "As inscrições já encerraram.",
+    "santa_not_participant": "Você não está inscrito nesse sorteio.",
+    "santa_gifts_closed": "A janela de guardar presentes não está aberta.",
+    "santa_already_reserved": "Você já guardou o seu presente.",
+    "santa_full": "As inscrições atingiram o limite.",
+
 }
 
 
@@ -220,4 +228,50 @@ def setup_christmas_commands(bot, store):
             await interaction.followup.send("Correio habilitado." if result["mail_enabled"] else "Novos cartões bloqueados.",
                                             ephemeral=True)
 
+    santa = SeasonalSecretSanta(store)
+    amigo = ChristmasGroup(name="amigo-secreto", description="Inscrição, sorteio e presente do amigo secreto")
+
+    @amigo.command(name="status", description="Veja o calendário e sua participação em privado")
+    async def santa_status(interaction: discord.Interaction):
+        r = await execute(interaction, santa.status, str(interaction.user.id))
+        if not r:
+            return
+        states = {"enrolling": "Inscrições", "drawn": "Sorteado", "complete": "Revelado", "cancelled": "Cancelado"}
+        text = f"🎁 **{states[r['state']]}** · Sorteio: {r['draw_day']} · Revelação: {r['reveal_day']} (Brasília)."
+        text += "\nVocê está inscrito." if r["enrolled"] else "\nVocê não está inscrito."
+        if r.get("recipient"):
+            text += f"\nVocê tirou <@{r['recipient']}>."
+        if r.get("reserved"):
+            text += f"\nPresente guardado: `{r['reserved']}`."
+        if r.get("received"):
+            received = r["received"]
+            text += f"\nQuem tirou você: <@{received['giver']}>."
+            text += f"\nPresente recebido: `{received['sku']}`." if received["sku"] else "\nSem presente reservado."
+            if received.get("card"):
+                text += f"\n{received['card']}"
+        await interaction.followup.send(text, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+    @amigo.command(name="inscrever", description="Participe do sorteio; seu par será tratado em privado")
+    async def santa_join(interaction: discord.Interaction):
+        r = await execute(interaction, santa.enroll, str(interaction.user.id), True)
+        if r:
+            await interaction.followup.send("🎁 Inscrição confirmada. Consulte o calendário em /natal amigo-secreto status.",
+                                            ephemeral=True)
+
+    @amigo.command(name="sair", description="Cancele sua inscrição antes do sorteio")
+    async def santa_leave(interaction: discord.Interaction):
+        r = await execute(interaction, santa.enroll, str(interaction.user.id), False)
+        if r:
+            await interaction.followup.send("Sua inscrição está desativada.", ephemeral=True)
+
+    @amigo.command(name="guardar", description="Guarde um enfeite para seu sorteado até o dia da revelação")
+    @app_commands.choices(cartao=[app_commands.Choice(name=x.title(), value=x)
+                                  for x in ("neve", "msn", "presente")])
+    async def santa_gift(interaction: discord.Interaction, enfeite: str, cartao: str | None = None):
+        r = await execute(interaction, santa.reserve, str(interaction.user.id),
+                          enfeite.lower(), cartao, f"discord-{interaction.id}")
+        if r:
+            await interaction.followup.send("🎁 Presente guardado para a revelação.", ephemeral=True)
+
+    natal.add_command(amigo)
     bot.tree.add_command(natal)

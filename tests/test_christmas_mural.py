@@ -23,6 +23,13 @@ class ChristmasMuralTests(IsolatedAsyncioTestCase):
         self.service=ChristmasMural(self.bot,self.store,CHRISTMAS,"https://staging.msnafterlife.com/natal/")
         self.location=MuralLocation(17,18,19,0,"scheduled")
 
+    async def test_mural_link_opens_community_tree_with_phase_appropriate_label(self):
+        for phase,label in (("scheduled","Ver a árvore do MSN"),("active","Decorar a árvore do MSN")):
+            embed=self.service._embed({"state":phase,"height":30,"placements":[]})
+            expected="https://staging.msnafterlife.com/natal/?arvore=msn"
+            self.assertEqual(embed.url,expected)
+            self.assertIn(f"[{label}]({expected})",embed.description)
+
     async def test_mural_persists_one_anchor_and_rejects_stale_edit(self):
         cfg=self.service.cfg
         cfg.enable(CHRISTMAS,77,self.location)

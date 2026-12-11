@@ -309,3 +309,42 @@ class ChristmasAdminApiTests(IsolatedAsyncioTestCase):
             self.assertEqual(result.status,200)
             self.assertEqual(result.headers["Cache-Control"],"no-store")
             self.assertEqual(len(json.loads(result.text)["catalog"]),25)
+
+
+class ChristmasMailTests(TestCase):
+    def setUp(self):
+        from bot.services.christmas import setup_christmas_store
+        from bot.services.seasonal_mail import SeasonalMail
+        from bot.config import Settings
+        t=TemporaryDirectory();self.addCleanup(t.cleanup)
+        s=Settings("fake",seasonal_database_path=str(Path(t.name)/"mail.sqlite3"))
+        self.mail=SeasonalMail(setup_christmas_store(s))
+
+    def test_scheduled_anonymous_mail_is_owned_and_reportable(self):
+        day_later=datetime(2026,12,21,12,tzinfo=UTC)
+        self.mail.send(CHRISTMAS,MEMBER,OTHER,"msn","Um cartão do MSN","2026-12-21",True,"mail-once",DAY)
+        self.assertTrue(self.mail.send(CHRISTMAS,MEMBER,OTHER,"msn","Um cartão do MSN","2026-12-21",True,"mail-once",DAY)["already_sent"])
+        self.assertEqual(self.mail.inbox(CHRISTMAS,OTHER,DAY)["cards"],[])
+        cards=self.mail.inbox(CHRISTMAS,OTHER,day_later)["cards"]
+        self.assertEqual(len(cards),1)
+        self.assertIsNone(cards[0]["sender"])
+        with self.assertRaisesRegex(SeasonalError,"card_not_found"):
+            self.mail.report(CHRISTMAS,MEMBER,cards[0]["id"],day_later)
+        self.mail.report(CHRISTMAS,OTHER,cards[0]["id"],day_later)
+        self.assertEqual(self.mail.inbox(CHRISTMAS,OTHER,day_later)["cards"],[])
+        found=self.mail.reports(CHRISTMAS,day_later)["reports"]
+        self.assertEqual(found[0]["sender"],MEMBER)
+        self.assertTrue(self.mail.resolve(CHRISTMAS,MEMBER,cards[0]["id"],"remove",day_later)["resolved"])
+        self.assertEqual(self.mail.reports(CHRISTMAS,day_later)["reports"],[])
+
+    def test_optout_text_filter_and_rate_limit(self):
+        self.mail.preferences(CHRISTMAS,OTHER,False,DAY)
+        with self.assertRaisesRegex(SeasonalError,"mail_unavailable"):
+            self.mail.send(CHRISTMAS,MEMBER,OTHER,"neve",None,None,False,"blocked-mail",DAY)
+        self.mail.preferences(CHRISTMAS,OTHER,True,DAY)
+        with self.assertRaisesRegex(SeasonalError,"invalid_card_message"):
+            self.mail.send(CHRISTMAS,MEMBER,OTHER,"neve","https://example.invalid",None,False,"link-message",DAY)
+        for i in range(3):
+            self.mail.send(CHRISTMAS,MEMBER,OTHER,"neve",None,None,False,f"mail-item-{i}",DAY)
+        with self.assertRaisesRegex(SeasonalError,"card_daily_limit"):
+            self.mail.send(CHRISTMAS,MEMBER,OTHER,"neve",None,None,False,"fourth-item",DAY)

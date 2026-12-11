@@ -93,7 +93,7 @@ class ChristmasSiteApiTests(IsolatedAsyncioTestCase):
             store.seed(CHRISTMAS, "2026-12-15", "2027-01-06", CATALOG, state="scheduled")
             guild = Mock()
             api = SiteApiServer(
-                Settings("fake", site_api_key="test-only-token"),
+                Settings("fake", site_api_key="shared-other-endpoints", christmas_site_api_key="test-only-token"),
                 lambda: True,
                 seasonal=store,
                 seasonal_guild_provider=lambda: guild,
@@ -112,6 +112,8 @@ class ChristmasSiteApiTests(IsolatedAsyncioTestCase):
             reply = await api._christmas(request)
             self.assertEqual(reply.status, 401)
             self.assertFalse(request.parsed)
+            request.headers = {"Authorization": "Bearer shared-other-endpoints"}
+            self.assertEqual((await api._christmas(request)).status, 401)
             request.headers = {"Authorization": "Bearer test-only-token"}
             with patch.object(SeasonalStore, "_local_date", return_value="2026-12-20"):
                 result = await api._christmas(request)
@@ -182,3 +184,58 @@ class ChristmasTreesTests(TestCase):
         from bot.services.seasonal_tree_image import render_tree
         p = self.trees.read(CHRISTMAS, MEMBER, "global", DAY)
         self.assertEqual(render_tree(p).read(8), b"\x89PNG\r\n\x1a\n")
+
+
+class ChristmasSocialTests(TestCase):
+    def setUp(self):
+        from bot.services.seasonal_social import SeasonalSocial
+        from bot.services.seasonal_trees import SeasonalTrees
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.store = SeasonalStore(Path(temp.name) / "seasonal.sqlite3")
+        self.store.initialize()
+        self.store.seed(CHRISTMAS, "2026-12-15", "2027-01-06", CATALOG, state="scheduled")
+        self.trees = SeasonalTrees(self.store)
+        self.trees.initialize()
+        self.social = SeasonalSocial(self.store)
+        self.social.initialize()
+        self.store.daily(CHRISTMAS, MEMBER, DAY)
+        self.store.daily(CHRISTMAS, OTHER, DAY)
+        self.store.buy(CHRISTMAS, MEMBER, "neve", "fixture-member", DAY)
+        self.store.buy(CHRISTMAS, OTHER, "neve", "fixture-other", DAY)
+
+    def test_anonymous_gift_has_audit_but_never_discloses_sender(self):
+        first = self.social.gift(CHRISTMAS, MEMBER, OTHER, "neve", "send-once", True, DAY)
+        second = self.social.gift(CHRISTMAS, MEMBER, OTHER, "neve", "send-once", True, DAY)
+        self.assertFalse(first["already_sent"])
+        self.assertTrue(second["already_sent"])
+        inbox = self.social.inbox(CHRISTMAS, OTHER, DAY)
+        self.assertEqual(len(inbox["gifts"]), 1)
+        self.assertIsNone(inbox["gifts"][0]["sender"])
+        with sqlite3.connect(self.store.path) as c:
+            self.assertEqual(c.execute("SELECT sender FROM seasonal_gift").fetchone()[0], MEMBER)
+        with self.assertRaisesRegex(SeasonalError,"request_conflict"):
+            self.social.gift(CHRISTMAS, MEMBER, OTHER, "neve", "send-once", False, DAY)
+
+    def test_no_gifting_equipped_items_or_double_voting(self):
+        with sqlite3.connect(self.store.path) as c:
+            c.execute("UPDATE seasonal_inventory SET quantity=1 WHERE member=? AND sku='neve'", (MEMBER,))
+        self.trees.change(CHRISTMAS, MEMBER, MEMBER, "place", 0, row=1, col=1, sku="neve", now=DAY)
+        with self.assertRaisesRegex(SeasonalError, "ornament_unavailable"):
+            self.social.gift(CHRISTMAS, MEMBER, OTHER, "neve", "send-equipped", False, DAY)
+        with self.assertRaisesRegex(SeasonalError, "self_vote"):
+            self.social.vote(CHRISTMAS, MEMBER, MEMBER, DAY)
+        self.assertTrue(self.social.vote(CHRISTMAS, OTHER, MEMBER, DAY)["counted"])
+        self.assertFalse(self.social.vote(CHRISTMAS, OTHER, MEMBER, DAY)["counted"])
+        p = self.social.ranking(CHRISTMAS, DAY)
+        self.assertEqual(p["decorator"], [{"member": MEMBER,"score":1}])
+
+    def test_repeated_gift_to_one_member_is_not_farmable(self):
+        with sqlite3.connect(self.store.path) as c:
+            c.execute("UPDATE seasonal_inventory SET quantity=8 WHERE member=? AND sku='neve'", (MEMBER,))
+        for i in range(5):
+            self.social.gift(CHRISTMAS, MEMBER, OTHER, "neve", f"gift-{i}-repeat", False, DAY)
+        with self.assertRaisesRegex(SeasonalError,"gift_daily_limit"):
+            self.social.gift(CHRISTMAS, MEMBER, OTHER, "neve", "gift-rate-limit", False, DAY)
+        rows = self.social.ranking(CHRISTMAS, DAY)["spirit"]
+        self.assertEqual(next(r["score"] for r in rows if r["member"]==MEMBER), 2)

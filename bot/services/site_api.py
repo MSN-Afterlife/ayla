@@ -20,6 +20,7 @@ from bot.commands.uno import CHAOS_CHARACTERS
 from bot.services.christmas import CHRISTMAS
 from bot.services.seasonal import SeasonalError, SeasonalStore
 from bot.services.seasonal_trees import GLOBAL, SeasonalTrees
+from bot.services.seasonal_social import SeasonalSocial
 
 
 class SiteApiServer:
@@ -284,7 +285,7 @@ class SiteApiServer:
             return web.json_response({"ok": False, "error": code}, status=status)
 
         scheme, _, token = request.headers.get("Authorization", "").partition(" ")
-        expected = self._settings.site_api_key
+        expected = self._settings.christmas_site_api_key or self._settings.site_api_key
         if not expected or self._seasonal is None:
             return error("event_disabled", 503)
         if scheme.lower() != "bearer" or not hmac.compare_digest(token.encode(), expected.encode()):
@@ -316,7 +317,7 @@ class SiteApiServer:
             fn, args = self._seasonal.shop, ()
         elif action in ("profile", "daily"):
             fn, args = getattr(self._seasonal, action), (member,)
-        elif action not in ("tree", "tree-change"):
+        elif action not in ("tree", "tree-change", "vote", "gift", "inbox", "ranking"):
             return error("unknown_action", 404)
         try:
             if action in ("tree", "tree-change"):
@@ -337,6 +338,44 @@ class SiteApiServer:
                         tree.change, CHRISTMAS, member, owner, data.get("operation"), data.get("revision"),
                         row=data.get("row"), col=data.get("col"), sku=sku, zone=data.get("zone"), color=data.get("color"),
                     )
+            elif action in ("vote", "gift", "inbox", "ranking"):
+                social = SeasonalSocial(self._seasonal)
+                def display_name(member_id):
+                    if member_id is None:
+                        return None
+                    discord_member = guild.get_member(int(member_id))
+                    return discord_member.display_name[:80] if discord_member else "Membro do MSN"
+                if action in ("vote", "gift"):
+                    recipient = data.get("recipient")
+                    if not isinstance(recipient, str) or not re.fullmatch(r"[1-9][0-9]{16,19}", recipient):
+                        return error("invalid_recipient", 400)
+                    recipient_obj = guild.get_member(int(recipient))
+                    if recipient_obj is None:
+                        try:
+                            recipient_obj = await guild.fetch_member(int(recipient))
+                        except discord.NotFound:
+                            return error("guild_membership_required", 403)
+                        except discord.HTTPException:
+                            return error("guild_unavailable", 503)
+                    if recipient_obj.bot:
+                        return error("invalid_recipient", 400)
+                    if action == "gift":
+                        sku = data.get("sku")
+                        if not isinstance(sku, str) or not re.fullmatch(r"[a-z0-9-]{1,40}", sku):
+                            return error("invalid_item", 400)
+                        result = await asyncio.to_thread(social.gift, CHRISTMAS, member, recipient, sku,
+                                                         data.get("requestId"), data.get("anonymous") is True)
+                    else:
+                        result = await asyncio.to_thread(social.vote, CHRISTMAS, member, recipient)
+                elif action == "inbox":
+                    result = await asyncio.to_thread(social.inbox, CHRISTMAS, member)
+                    for gift in result["gifts"]:
+                        gift["sender"] = display_name(gift["sender"])
+                else:
+                    result = await asyncio.to_thread(social.ranking, CHRISTMAS)
+                    for board in ("collector", "decorator", "spirit"):
+                        for entry in result[board]:
+                            entry["name"] = display_name(entry.pop("member"))
             else:
                 result = await asyncio.to_thread(fn, CHRISTMAS, *args)
         except SeasonalError as exc:

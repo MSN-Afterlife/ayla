@@ -39,6 +39,7 @@ class Settings:
     task_ai_timeout_seconds: float = 120
     levels_database_path: str = "data/levels.sqlite3"
     christmas_site_api_key: str | None = None
+    christmas_admin_api_key: str | None = None
     christmas_enabled: bool = False
     seasonal_database_path: str = "data/seasonal.sqlite3"
     christmas_start: str = "2026-12-15"
@@ -162,6 +163,7 @@ def load_settings() -> Settings:
         task_ai_timeout_seconds=float(os.getenv("TASK_AI_TIMEOUT_SECONDS", "120")),
         levels_database_path=os.getenv("LEVELS_DATABASE_PATH", "data/levels.sqlite3"),
         christmas_site_api_key=os.getenv("CHRISTMAS_SITE_API_KEY") or None,
+        christmas_admin_api_key=os.getenv("CHRISTMAS_ADMIN_API_KEY") or None,
         christmas_enabled=os.getenv("CHRISTMAS_ENABLED", "").lower() in {"1", "true", "yes"},
         seasonal_database_path=os.getenv("SEASONAL_DATABASE_PATH", "data/seasonal.sqlite3"),
         christmas_start=os.getenv("CHRISTMAS_START", "2026-12-15"),

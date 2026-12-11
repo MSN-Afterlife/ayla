@@ -21,6 +21,8 @@ from bot.services.christmas import CHRISTMAS
 from bot.services.seasonal import SeasonalError, SeasonalStore
 from bot.services.seasonal_trees import GLOBAL, SeasonalTrees
 from bot.services.seasonal_social import SeasonalSocial
+from bot.services.seasonal_admin import SeasonalAdmin
+from bot.services.seasonal_mail import SeasonalMail
 
 
 class SiteApiServer:
@@ -65,6 +67,7 @@ class SiteApiServer:
         app.router.add_get("/api/admin/uno/monsters/assets/{filename}", self._monster_asset)
         app.router.add_post("/api/daily-ayla", self._daily)
         app.router.add_post("/api/seasonal/christmas/{action}", self._christmas)
+        app.router.add_post("/api/seasonal/christmas-admin", self._christmas_admin)
         app.router.add_options("/api/daily-ayla", self._options)
         app.router.add_get("/auth/lastfm/callback", self._lastfm_callback)
         app.router.add_post("/internal/minecraft/link/request", self._minecraft_link_request)
@@ -280,6 +283,67 @@ class SiteApiServer:
             return web.json_response({"ok": False, "status": "starting"}, status=503)
         return web.json_response({"ok": True, "status": "ready"})
 
+    async def _christmas_admin(self, request: web.Request) -> web.Response:
+        def error(code, status):
+            return web.json_response({"ok": False, "error": code}, status=status,
+                                     headers={"Cache-Control": "no-store"})
+
+        scheme, _, token = request.headers.get("Authorization", "").partition(" ")
+        expected = self._settings.christmas_admin_api_key
+        if not expected or self._seasonal is None:
+            return error("event_admin_disabled", 503)
+        if scheme.lower() != "bearer" or not hmac.compare_digest(token.encode(), expected.encode()):
+            return error("unauthorized", 401)
+        try:
+            body = await request.json()
+        except (ValueError, TypeError):
+            return error("invalid_json", 400)
+        actor = body.get("discordUserId") if isinstance(body, dict) else None
+        if not isinstance(actor, str) or not re.fullmatch(r"[1-9][0-9]{16,19}", actor):
+            return error("invalid_discord_user", 400)
+        guild = self._seasonal_guild_provider() if self._seasonal_guild_provider else None
+        if guild is None:
+            return error("guild_unavailable", 503)
+        try:
+            member = await guild.fetch_member(int(actor))
+        except discord.NotFound:
+            return error("guild_admin_required", 403)
+        except discord.HTTPException:
+            return error("guild_unavailable", 503)
+        if member.bot or not member.guild_permissions.manage_guild:
+            return error("guild_admin_required", 403)
+        admin = SeasonalAdmin(self._seasonal)
+        try:
+            operation = body.get("operation")
+            if operation == "overview":
+                result = await asyncio.to_thread(admin.overview, CHRISTMAS)
+            elif operation == "mail-reports":
+                result = await asyncio.to_thread(SeasonalMail(self._seasonal).reports, CHRISTMAS)
+            elif operation == "mail-resolve":
+                data = body.get("data")
+                if not isinstance(data, dict):
+                    return error("invalid_resolution", 400)
+                result = await asyncio.to_thread(SeasonalMail(self._seasonal).resolve, CHRISTMAS, actor,
+                                                 data.get("card"), data.get("resolution"))
+            else:
+                data = body.get("data")
+                if operation == "adjust" and isinstance(data, dict):
+                    recipient = data.get("member")
+                    if not isinstance(recipient, str) or not re.fullmatch(r"[1-9][0-9]{16,19}", recipient):
+                        return error("invalid_recipient", 400)
+                    try:
+                        target = await guild.fetch_member(int(recipient))
+                    except discord.NotFound:
+                        return error("guild_membership_required", 403)
+                    except discord.HTTPException:
+                        return error("guild_unavailable", 503)
+                    if target.bot:
+                        return error("invalid_recipient", 400)
+                result = await asyncio.to_thread(admin.apply, CHRISTMAS, actor, operation, body.get("revision"), data)
+        except SeasonalError as exc:
+            return error(exc.code, 409)
+        return web.json_response({"ok": True, **result}, headers={"Cache-Control": "no-store"})
+
     async def _christmas(self, request: web.Request) -> web.Response:
         def error(code, status):
             return web.json_response({"ok": False, "error": code}, status=status)
@@ -317,7 +381,7 @@ class SiteApiServer:
             fn, args = self._seasonal.shop, ()
         elif action in ("profile", "daily"):
             fn, args = getattr(self._seasonal, action), (member,)
-        elif action not in ("tree", "tree-change", "vote", "gift", "inbox", "ranking"):
+        elif action not in ("tree", "tree-change", "vote", "gift", "inbox", "ranking", "mail-send", "mail-inbox", "mail-report", "mail-settings"):
             return error("unknown_action", 404)
         try:
             if action in ("tree", "tree-change"):
@@ -376,6 +440,34 @@ class SiteApiServer:
                     for board in ("collector", "decorator", "spirit"):
                         for entry in result[board]:
                             entry["name"] = display_name(entry.pop("member"))
+            elif action.startswith("mail-"):
+                mail = SeasonalMail(self._seasonal)
+                if action == "mail-send":
+                    recipient = data.get("recipient")
+                    if not isinstance(recipient, str) or not re.fullmatch(r"[1-9][0-9]{16,19}", recipient):
+                        return error("invalid_recipient", 400)
+                    target = guild.get_member(int(recipient))
+                    if target is None:
+                        try:
+                            target = await guild.fetch_member(int(recipient))
+                        except discord.NotFound:
+                            return error("guild_membership_required", 403)
+                        except discord.HTTPException:
+                            return error("guild_unavailable", 503)
+                    if target.bot:
+                        return error("invalid_recipient", 400)
+                    result = await asyncio.to_thread(mail.send, CHRISTMAS, member, recipient, data.get("template"),
+                        data.get("message"), data.get("delivery"), data.get("anonymous"), data.get("requestId"))
+                elif action == "mail-inbox":
+                    result = await asyncio.to_thread(mail.inbox, CHRISTMAS, member)
+                    for card in result["cards"]:
+                        if card["sender"] is not None:
+                            source = guild.get_member(int(card["sender"]))
+                            card["sender"] = source.display_name[:80] if source else "Membro do MSN"
+                elif action == "mail-report":
+                    result = await asyncio.to_thread(mail.report, CHRISTMAS, member, data.get("card"))
+                else:
+                    result = await asyncio.to_thread(mail.preferences, CHRISTMAS, member, data.get("enabled"))
             else:
                 result = await asyncio.to_thread(fn, CHRISTMAS, *args)
         except SeasonalError as exc:

@@ -7,6 +7,7 @@ from bot.services.christmas import CHRISTMAS
 from bot.services.seasonal import SeasonalError
 from bot.services.seasonal_trees import GLOBAL, SeasonalTrees
 from bot.services.seasonal_social import SeasonalSocial
+from bot.services.seasonal_mail import SeasonalMail
 from bot.services.seasonal_tree_image import render_tree
 
 ERRORS = {
@@ -20,6 +21,12 @@ ERRORS = {
     "participation_required": "Abra um presente do evento antes de votar.",
     "candidate_tree_empty": "Essa árvore ainda está sem enfeites.",
     "gift_daily_limit": "Você já enviou cinco presentes hoje.",
+    "invalid_card_message": "Use até 280 caracteres, sem menções, links ou números de contato.",
+    "invalid_card_date": "A data precisa estar dentro do evento e não estar no passado.",
+    "mail_unavailable": "O correio desse destinatário não está disponível.",
+    "card_daily_limit": "Você já enviou três cartões hoje.",
+    "self_card": "Escolha outro membro pra mandar o cartão.",
+    "card_not_found": "Não encontrei esse cartão entre os que você recebeu.",
 }
 
 
@@ -170,5 +177,47 @@ def setup_christmas_commands(bot, store):
                         rows.append(f"{rank}. {name} · {record['score']}")
                 board.add_field(name=label, value="\n".join(rows) or "Sem pontuação ainda.", inline=False)
             await interaction.followup.send(embed=board, allowed_mentions=discord.AllowedMentions.none(), ephemeral=True)
+
+    @natal.command(name="correio", description="Envie um cartão sem DM, para a caixa do evento")
+    @app_commands.choices(modelo=[
+        app_commands.Choice(name="Nevou", value="neve"),
+        app_commands.Choice(name="Toque do MSN", value="msn"),
+        app_commands.Choice(name="Presente", value="presente"),
+    ])
+    async def correio(interaction: discord.Interaction, membro: discord.Member, modelo: app_commands.Choice[str],
+                      mensagem: str | None = None, anonimo: bool = False, data: str | None = None):
+        if membro.bot:
+            await interaction.response.send_message("Escolha um membro do evento.", ephemeral=True)
+            return
+        result = await execute(interaction, SeasonalMail(store).send, str(interaction.user.id), str(membro.id),
+                               modelo.value, mensagem, data, anonimo, str(interaction.id))
+        if result:
+            await interaction.followup.send(f"💌 Cartão reservado para {result['scheduled_for']} (Brasília).", ephemeral=True)
+
+    @natal.command(name="cartoes", description="Leia seus cartões de Natal")
+    async def cartoes(interaction: discord.Interaction):
+        result = await execute(interaction, SeasonalMail(store).inbox, str(interaction.user.id))
+        if result:
+            rows=[]
+            for item in result["cards"][:5]:
+                source=item["sender"]
+                member=interaction.guild.get_member(int(source)) if source else None
+                author=discord.utils.escape_markdown(member.display_name)[:45] if member else "Anônimo" if not source else "Membro do MSN"
+                rows.append(f"💌 Cartão `{item['id']}` · {author}\n{discord.utils.escape_markdown(item['message'])}")
+            text="\n\n".join(rows)[:1850] or "Nenhum cartão ainda."
+            await interaction.followup.send(text, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+    @natal.command(name="denunciar-cartao", description="Oculte um cartão e encaminhe à moderação")
+    async def denunciar_cartao(interaction: discord.Interaction, cartao: app_commands.Range[int, 1, 9007199254740991]):
+        result = await execute(interaction, SeasonalMail(store).report, str(interaction.user.id), cartao)
+        if result:
+            await interaction.followup.send("O cartão saiu da sua caixa e está em revisão.", ephemeral=True)
+
+    @natal.command(name="receber-cartoes", description="Controle se podem enviar novos cartões a você")
+    async def receber_cartoes(interaction: discord.Interaction, permitir: bool):
+        result=await execute(interaction, SeasonalMail(store).preferences, str(interaction.user.id), permitir)
+        if result:
+            await interaction.followup.send("Correio habilitado." if result["mail_enabled"] else "Novos cartões bloqueados.",
+                                            ephemeral=True)
 
     bot.tree.add_command(natal)

@@ -5,6 +5,7 @@ from bot.commands.christmas import setup_christmas_commands
 from bot.services.christmas import CHRISTMAS, setup_christmas_store
 from bot.services.seasonal_secret_santa import SeasonalSecretSanta
 from bot.services.seasonal_mural import ChristmasMural
+from bot.services.seasonal_gift_schedule import SeasonalGiftSchedule
 import discord
 from discord import app_commands
 from discord.ext import commands
@@ -60,6 +61,7 @@ class AylaBot(commands.Bot):
         )
         self._seasonal = setup_christmas_store(settings) if settings.christmas_enabled else None
         self._santa_task = None
+        self._gift_schedule_task = None
         portal = ("https://staging.msnafterlife.com/natal/" if settings.environment == "staging"
                   else "https://msnafterlife.online/natal/")
         self._christmas_mural = ChristmasMural(self, self._seasonal, CHRISTMAS, portal) if self._seasonal else None
@@ -112,6 +114,8 @@ class AylaBot(commands.Bot):
         self.loop.create_task(start_presence_rotation(self))
         if self._seasonal is not None and self._santa_task is None:
             self._santa_task = asyncio.create_task(self._watch_secret_santa())
+        if self._seasonal is not None and self._gift_schedule_task is None:
+            self._gift_schedule_task = asyncio.create_task(self._watch_scheduled_gifts())
         if self._christmas_mural is not None and self._mural_task is None:
             self._mural_task = asyncio.create_task(self._watch_christmas_mural())
 
@@ -136,7 +140,24 @@ class AylaBot(commands.Bot):
                     logging.getLogger(__name__).exception("Christmas Secret Santa timer failed; will retry")
             await asyncio.sleep(60)
 
+    async def _watch_scheduled_gifts(self) -> None:
+        await self.wait_until_ready()
+        gifts = SeasonalGiftSchedule(self._seasonal)
+        while not self.is_closed():
+            guild = self._seasonal_guild()
+            if guild is not None and self.is_ready():
+                try:
+                    async with asyncio.timeout(40):
+                        await gifts.deliver_due(CHRISTMAS,guild)
+                except Exception:
+                    logging.getLogger(__name__).warning("Scheduled Christmas gifts will be retried")
+            await asyncio.sleep(60)
+
     async def close(self) -> None:
+        if self._gift_schedule_task is not None:
+            self._gift_schedule_task.cancel()
+            await asyncio.gather(self._gift_schedule_task, return_exceptions=True)
+            self._gift_schedule_task = None
         if self._mural_task is not None:
             self._mural_task.cancel()
             await asyncio.gather(self._mural_task, return_exceptions=True)

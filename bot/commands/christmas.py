@@ -79,7 +79,13 @@ def setup_christmas_commands(bot, store):
             daily = "Já resgatado hoje" if p["claimed_today"] else "Use /natal presente"
             status = {"active": "Aberto", "scheduled": "Em breve", "draft": "Em preparação",
                       "settlement": "Encerrado", "archived": "Arquivado"}.get(p["state"], "Indisponível")
-            await interaction.followup.send(f"🎄 {status} · ❄️ {p['balance']} Flocos · {daily}", ephemeral=True)
+            badges = " · ".join(badge["label"] for badge in p["badges"])
+            summary = f"🎄 {status} · ❄️ {p['balance']} Flocos"
+            if p["state"] == "active":
+                summary += f" · {daily}"
+            if badges:
+                summary += f"\n🏅 **Suas conquistas:** {badges}"
+            await interaction.followup.send(summary, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
     @natal.command(name="extrato", description="Veja suas últimas movimentações de Flocos em particular")
     async def extrato(interaction: discord.Interaction):

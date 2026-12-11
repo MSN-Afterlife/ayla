@@ -131,7 +131,7 @@ compose() {
 
 wait_for_health() {
   local container status
-  for container in "ayla-$environment-bot" "ayla-$environment-site-api"; do
+  for container in "ayla-$environment-bot" "ayla-$environment-site-api" "ayla-$environment-lavalink"; do
     for _ in $(seq 1 24); do
       status=$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$container" 2>/dev/null || true)
       if test "$status" = healthy; then
@@ -250,6 +250,15 @@ mkdir -p "$release_dir"
 tar -xzf "$archive" --no-same-owner --no-same-permissions -C "$release_dir"
 require_file "$release_dir/deploy/compose.yml"
 require_file "$release_dir/site-api/Dockerfile"
+# The release engine uses umask 077. The checked-in Lavalink template
+# contains only environment references, and the container runs as non-root.
+lavalink_config="$release_dir/deploy/lavalink/application.yml"
+require_file "$lavalink_config"
+if [[ -L "$lavalink_config" || "$(realpath -e -- "$lavalink_config")" != "$lavalink_config" ]]; then
+  echo "unexpected Lavalink configuration path; deployment stopped" >&2
+  exit 1
+fi
+chmod 0644 -- "$lavalink_config"
 
 # Build before replacing any existing containers.
 if ! compose "$release_dir" "$release_sha" build; then

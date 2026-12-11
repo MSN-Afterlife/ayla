@@ -23,6 +23,7 @@ from bot.services.christmas import CHRISTMAS
 from bot.services.seasonal import SeasonalError, SeasonalStore
 from bot.services.seasonal_trees import GLOBAL, SeasonalTrees
 from bot.services.seasonal_social import SeasonalSocial
+from bot.services.seasonal_admin import SeasonalAdmin
 
 
 class SiteApiServer:
@@ -90,6 +91,7 @@ class SiteApiServer:
         app.router.add_get("/api/admin/moderation/embeds/assets/{filename}", self._moderation_embed_asset)
         app.router.add_post("/api/daily-ayla", self._daily)
         app.router.add_post("/api/seasonal/christmas/{action}", self._christmas)
+        app.router.add_post("/api/seasonal/christmas-admin", self._christmas_admin)
         app.router.add_options("/api/daily-ayla", self._options)
         app.router.add_get("/auth/lastfm/callback", self._lastfm_callback)
         app.router.add_post("/internal/minecraft/link/request", self._minecraft_link_request)
@@ -396,6 +398,59 @@ class SiteApiServer:
         if not self._readiness_check():
             return web.json_response({"ok": False, "status": "starting"}, status=503)
         return web.json_response({"ok": True, "status": "ready"})
+
+    async def _christmas_admin(self, request: web.Request) -> web.Response:
+        def error(code, status):
+            return web.json_response({"ok": False, "error": code}, status=status,
+                                     headers={"Cache-Control": "no-store"})
+
+        scheme, _, token = request.headers.get("Authorization", "").partition(" ")
+        expected = self._settings.christmas_admin_api_key
+        if not expected or self._seasonal is None:
+            return error("event_admin_disabled", 503)
+        if scheme.lower() != "bearer" or not hmac.compare_digest(token.encode(), expected.encode()):
+            return error("unauthorized", 401)
+        try:
+            body = await request.json()
+        except (ValueError, TypeError):
+            return error("invalid_json", 400)
+        actor = body.get("discordUserId") if isinstance(body, dict) else None
+        if not isinstance(actor, str) or not re.fullmatch(r"[1-9][0-9]{16,19}", actor):
+            return error("invalid_discord_user", 400)
+        guild = self._seasonal_guild_provider() if self._seasonal_guild_provider else None
+        if guild is None:
+            return error("guild_unavailable", 503)
+        try:
+            member = await guild.fetch_member(int(actor))
+        except discord.NotFound:
+            return error("guild_admin_required", 403)
+        except discord.HTTPException:
+            return error("guild_unavailable", 503)
+        if member.bot or not member.guild_permissions.manage_guild:
+            return error("guild_admin_required", 403)
+        admin = SeasonalAdmin(self._seasonal)
+        try:
+            operation = body.get("operation")
+            if operation == "overview":
+                result = await asyncio.to_thread(admin.overview, CHRISTMAS)
+            else:
+                data = body.get("data")
+                if operation == "adjust" and isinstance(data, dict):
+                    recipient = data.get("member")
+                    if not isinstance(recipient, str) or not re.fullmatch(r"[1-9][0-9]{16,19}", recipient):
+                        return error("invalid_recipient", 400)
+                    try:
+                        target = await guild.fetch_member(int(recipient))
+                    except discord.NotFound:
+                        return error("guild_membership_required", 403)
+                    except discord.HTTPException:
+                        return error("guild_unavailable", 503)
+                    if target.bot:
+                        return error("invalid_recipient", 400)
+                result = await asyncio.to_thread(admin.apply, CHRISTMAS, actor, operation, body.get("revision"), data)
+        except SeasonalError as exc:
+            return error(exc.code, 409)
+        return web.json_response({"ok": True, **result}, headers={"Cache-Control": "no-store"})
 
     async def _christmas(self, request: web.Request) -> web.Response:
         def error(code, status):

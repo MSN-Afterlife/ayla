@@ -1,0 +1,130 @@
+"""Lifecycle and catalog operations with an immutable local audit trail."""
+import json
+import re
+from datetime import date, datetime, timezone
+
+from .seasonal import SeasonalError
+
+STATES = {
+    "draft": {"scheduled"},
+    "scheduled": {"draft", "active"},
+    "active": {"settlement"},
+    "settlement": {"archived"},
+    "archived": set(),
+}
+
+DDL = (
+    """CREATE TABLE IF NOT EXISTS seasonal_admin_state(
+        event TEXT PRIMARY KEY REFERENCES seasonal_event(id), revision INTEGER NOT NULL DEFAULT 0)""",
+    """CREATE TABLE IF NOT EXISTS seasonal_admin_audit(
+        event TEXT NOT NULL REFERENCES seasonal_event(id), revision INTEGER NOT NULL,
+        actor TEXT NOT NULL, operation TEXT NOT NULL, body TEXT NOT NULL, recorded TEXT NOT NULL,
+        PRIMARY KEY(event,revision))""",
+)
+
+
+class SeasonalAdmin:
+    def __init__(self, seasonal):
+        self.store = seasonal
+
+    def initialize(self):
+        with self.store.transaction() as c:
+            if c.execute("SELECT 1 FROM seasonal_schema_version WHERE version=4").fetchone():
+                return
+            for statement in DDL:
+                c.execute(statement)
+            c.execute("INSERT INTO seasonal_schema_version VALUES(4)")
+
+    def _state(self, c, event, day):
+        details = c.execute("SELECT id,start,end,state FROM seasonal_event WHERE id=?", (event,)).fetchone()
+        if details is None:
+            raise SeasonalError("event_not_found")
+        rev = c.execute("SELECT revision FROM seasonal_admin_state WHERE event=?", (event,)).fetchone()
+        return {"id":event, "start":details["start"], "end":details["end"], "state":self.store._event(c,event,day),
+                "configured_state":details["state"], "revision":rev[0] if rev else 0}
+
+    def overview(self, event, now=None):
+        with self.store.transaction(write=False) as c:
+            s = self._state(c,event,self.store._local_date(now))
+            s["players"] = c.execute("SELECT COUNT(*) FROM seasonal_wallet WHERE event=?", (event,)).fetchone()[0]
+            s["claims"] = c.execute("SELECT COUNT(*) FROM seasonal_ledger WHERE event=? AND source='daily'", (event,)).fetchone()[0]
+            s["purchases"] = c.execute("SELECT COUNT(*) FROM seasonal_ledger WHERE event=? AND source='purchase'", (event,)).fetchone()[0]
+            s["decorations"] = c.execute("SELECT COUNT(*) FROM seasonal_decoration WHERE event=?", (event,)).fetchone()[0]
+            s["catalog"] = [dict(row) for row in c.execute(
+                "SELECT sku,name,price,stock FROM seasonal_catalog WHERE event=? ORDER BY price,sku", (event,))]
+            s["audit"] = [{**dict(row), "body":json.loads(row["body"])} for row in c.execute(
+                """SELECT revision,actor,operation,body,recorded FROM seasonal_admin_audit
+                   WHERE event=? ORDER BY revision DESC LIMIT 15""", (event,))]
+            return s
+
+    @staticmethod
+    def _date(value):
+        if not isinstance(value,str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
+            raise SeasonalError("invalid_date")
+        try:
+            return date.fromisoformat(value)
+        except ValueError:
+            raise SeasonalError("invalid_date") from None
+
+    def apply(self, event, actor, operation, revision, data, now=None):
+        if type(revision) is not int or not 0<=revision<2**53 or not isinstance(data,dict):
+            raise SeasonalError("invalid_admin_request")
+        day=self.store._local_date(now)
+        with self.store.transaction() as c:
+            previous=self._state(c,event,day)
+            if revision!=previous["revision"]:
+                raise SeasonalError("settings_changed")
+            frozen=previous["state"] in ("settlement","archived")
+            if operation=="calendar":
+                start,end=self._date(data.get("start")),self._date(data.get("end"))
+                if start>end or (end-start).days>100:
+                    raise SeasonalError("invalid_date_range")
+                if frozen or previous["state"]=="active":
+                    raise SeasonalError("calendar_locked")
+                c.execute("UPDATE seasonal_event SET start=?,end=? WHERE id=?",(start.isoformat(),end.isoformat(),event))
+                change={"from":[previous["start"],previous["end"]],"to":[start.isoformat(),end.isoformat()]}
+            elif operation=="transition":
+                target=data.get("state")
+                if not isinstance(target,str) or target not in STATES[previous["state"]]:
+                    raise SeasonalError("invalid_transition")
+                if target=="active" and not previous["start"]<=day<=previous["end"]:
+                    raise SeasonalError("outside_event_window")
+                c.execute("UPDATE seasonal_event SET state=? WHERE id=?",(target,event))
+                change={"from":previous["state"],"to":target}
+            elif operation=="catalog":
+                sku,price,stock=data.get("sku"),data.get("price"),data.get("stock")
+                if frozen:
+                    raise SeasonalError("event_locked")
+                if (not isinstance(sku,str) or type(price) is not int or not 1<=price<=100000
+                        or (stock is not None and (type(stock) is not int or not 0<=stock<=100000))):
+                    raise SeasonalError("invalid_catalog_item")
+                old=c.execute("SELECT price,stock FROM seasonal_catalog WHERE event=? AND sku=?",(event,sku)).fetchone()
+                if not old:
+                    raise SeasonalError("item_not_found")
+                c.execute("UPDATE seasonal_catalog SET price=?,stock=? WHERE event=? AND sku=?",(price,stock,event,sku))
+                change={"sku":sku,"from":dict(old),"to":{"price":price,"stock":stock}}
+            elif operation=="adjust":
+                member,delta,reason=data.get("member"),data.get("delta"),data.get("reason")
+                if previous["state"] not in ("active","settlement"):
+                    raise SeasonalError("event_locked")
+                if (not isinstance(member,str) or not re.fullmatch(r"[1-9][0-9]{16,19}",member)
+                        or type(delta) is not int or not (-5000<=delta<=5000) or delta==0
+                        or not isinstance(reason,str) or not 3<=len(reason.strip())<=160
+                        or not reason.isprintable()):
+                    raise SeasonalError("invalid_adjustment")
+                balance=self.store._balance(c,event,member)+delta
+                if balance<0:
+                    raise SeasonalError("insufficient_flakes")
+                c.execute("""INSERT INTO seasonal_wallet VALUES(?,?,?)
+                    ON CONFLICT(event,member) DO UPDATE SET balance=excluded.balance""",(event,member,balance))
+                change={"member":member,"delta":delta,"reason":reason.strip(),"balance":balance}
+                c.execute("INSERT INTO seasonal_ledger VALUES(?,?,?,?,?,?,?)",
+                    (event,member,"admin",str(revision+1),delta,json.dumps(change),datetime.now(timezone.utc).isoformat()))
+            else:
+                raise SeasonalError("unknown_admin_operation")
+            new=revision+1
+            c.execute("""INSERT INTO seasonal_admin_state VALUES(?,?)
+                         ON CONFLICT(event) DO UPDATE SET revision=excluded.revision""",(event,new))
+            c.execute("INSERT INTO seasonal_admin_audit VALUES(?,?,?,?,?,?)",
+                      (event,new,actor,operation,json.dumps(change),datetime.now(timezone.utc).isoformat()))
+            return self._state(c,event,day)

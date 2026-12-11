@@ -10,6 +10,7 @@ from bot.services.seasonal_trades import SeasonalTrades
 from bot.services.seasonal_trees import GLOBAL, SeasonalTrees
 from bot.services.seasonal_social import SeasonalSocial
 from bot.services.seasonal_gift_schedule import SeasonalGiftSchedule
+from bot.services.seasonal_history import SeasonalHistory
 from bot.services.seasonal_mail import SeasonalMail
 from bot.services.seasonal_secret_santa import SeasonalSecretSanta
 from bot.services.seasonal_tree_image import render_tree
@@ -79,6 +80,19 @@ def setup_christmas_commands(bot, store):
             status = {"active": "Aberto", "scheduled": "Em breve", "draft": "Em preparação",
                       "settlement": "Encerrado", "archived": "Arquivado"}.get(p["state"], "Indisponível")
             await interaction.followup.send(f"🎄 {status} · ❄️ {p['balance']} Flocos · {daily}", ephemeral=True)
+
+    @natal.command(name="extrato", description="Veja suas últimas movimentações de Flocos em particular")
+    async def extrato(interaction: discord.Interaction):
+        result=await execute(interaction,SeasonalHistory(store).read,str(interaction.user.id))
+        if result is None:
+            return
+        lines=[f"❄️ **Seu extrato do Natal** · {result['balance']} Flocos"]
+        for row in result["entries"]:
+            year,month,day=row["day"].split("-")
+            lines.append(f"`{day}/{month}` {row['label']} · **{row['amount']:+d}**")
+        if len(lines)==1:
+            lines.append("Nenhuma movimentação ainda.")
+        await interaction.followup.send("\n".join(lines),ephemeral=True,allowed_mentions=discord.AllowedMentions.none())
 
     @natal.command(name="presente", description="Abra seu presente natalino diário")
     async def presente(interaction: discord.Interaction):

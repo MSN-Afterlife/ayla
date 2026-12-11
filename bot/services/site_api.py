@@ -21,6 +21,7 @@ from bot.services.christmas import CHRISTMAS
 from bot.services.seasonal import SeasonalError, SeasonalStore
 from bot.services.seasonal_trees import GLOBAL, SeasonalTrees
 from bot.services.seasonal_social import SeasonalSocial
+from bot.services.seasonal_gift_schedule import SeasonalGiftSchedule
 from bot.services.seasonal_admin import SeasonalAdmin
 from bot.services.seasonal_mail import SeasonalMail
 from bot.services.seasonal_secret_santa import SeasonalSecretSanta
@@ -400,7 +401,7 @@ class SiteApiServer:
         elif action not in ("tree", "tree-change", "vote", "gift", "inbox", "ranking", "mail-send",
                             "mail-inbox", "mail-report", "mail-settings", "santa-status",
                             "santa-enroll", "santa-reserve", "mission-status", "mission-claim",
-                            "trade-list", "trade-propose", "trade-decide"):
+                            "trade-list", "trade-propose", "trade-decide", "gift-schedule", "gift-outgoing", "gift-cancel"):
             return error("unknown_action", 404)
         def display_name(member_id):
             if member_id is None:
@@ -427,13 +428,14 @@ class SiteApiServer:
                         tree.change, CHRISTMAS, member, owner, data.get("operation"), data.get("revision"),
                         row=data.get("row"), col=data.get("col"), sku=sku, zone=data.get("zone"), color=data.get("color"),
                     )
-            elif action in ("vote", "gift", "inbox", "ranking"):
+            elif action in ("vote", "gift", "inbox", "ranking", "gift-schedule", "gift-outgoing", "gift-cancel"):
                 social = SeasonalSocial(self._seasonal)
-                if action in ("vote", "gift"):
+                scheduled = SeasonalGiftSchedule(self._seasonal)
+                if action in ("vote", "gift", "gift-schedule"):
                     recipient = data.get("recipient")
                     if not isinstance(recipient, str) or not re.fullmatch(r"[1-9][0-9]{16,19}", recipient):
                         return error("invalid_recipient", 400)
-                    recipient_obj = guild.get_member(int(recipient))
+                    recipient_obj = None if action == "gift-schedule" else guild.get_member(int(recipient))
                     if recipient_obj is None:
                         try:
                             recipient_obj = await guild.fetch_member(int(recipient))
@@ -443,14 +445,26 @@ class SiteApiServer:
                             return error("guild_unavailable", 503)
                     if recipient_obj.bot:
                         return error("invalid_recipient", 400)
-                    if action == "gift":
+                    if action in ("gift","gift-schedule"):
                         sku = data.get("sku")
                         if not isinstance(sku, str) or not re.fullmatch(r"[a-z0-9-]{1,40}", sku):
                             return error("invalid_item", 400)
-                        result = await asyncio.to_thread(social.gift, CHRISTMAS, member, recipient, sku,
-                                                         data.get("requestId"), data.get("anonymous") is True)
+                        if action == "gift-schedule":
+                            result = await asyncio.to_thread(scheduled.reserve, CHRISTMAS, member, recipient, sku,
+                                                             data.get("requestId"),data.get("deliverDay"),data.get("anonymous") is True)
+                        else:
+                            result = await asyncio.to_thread(social.gift, CHRISTMAS, member, recipient, sku,
+                                                             data.get("requestId"), data.get("anonymous") is True)
                     else:
                         result = await asyncio.to_thread(social.vote, CHRISTMAS, member, recipient)
+                elif action == "gift-outgoing":
+                    outgoing = await asyncio.to_thread(scheduled.outgoing, CHRISTMAS, member)
+                    result = {"scheduled":[{**row,"recipient":display_name(row["recipient"])} for row in outgoing]}
+                elif action == "gift-cancel":
+                    request_id=data.get("requestId")
+                    if not isinstance(request_id,str) or not 8 <= len(request_id) <= 100:
+                        return error("invalid_request_id",400)
+                    result = await asyncio.to_thread(scheduled.cancel, CHRISTMAS, member, request_id)
                 elif action == "inbox":
                     result = await asyncio.to_thread(social.inbox, CHRISTMAS, member)
                     for gift in result["gifts"]:
@@ -460,7 +474,7 @@ class SiteApiServer:
                     for board in ("collector", "decorator", "spirit"):
                         for entry in result[board]:
                             entry["name"] = display_name(entry.pop("member"))
-            elif action in ("trade-list", "trade-propose", "trade-decide"):
+            elif action in ("trade-list", "trade-propose", "trade-decide", "gift-schedule", "gift-outgoing", "gift-cancel"):
                 # Verify both current parties for a proposed or accepted trade. No stage/prod fallback.
                 async def confirmed(identity):
                     try:

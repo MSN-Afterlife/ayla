@@ -266,6 +266,41 @@ class ChristmasAdminTests(TestCase):
         self.assertEqual(len(got["audit"]),1)
         self.assertEqual(got["audit"][0]["actor"],OTHER)
 
+    def test_daily_rules_apply_only_to_new_claims_and_audit_configuration(self):
+        from unittest.mock import patch
+        original = self.store.daily(CHRISTMAS,MEMBER,DAY)
+        weights = {"comum":1,"incomum":1,"raro":1,"épico":1,"lendário":1,"mítico":95}
+        data = {"weights":weights,"dailyCoins":120,"christmasCoins":450}
+        self.assertEqual(self.admin.apply(CHRISTMAS,OTHER,"daily-rules",0,data,DAY)["revision"],1)
+        self.assertEqual(self.store.daily(CHRISTMAS,MEMBER,DAY)["item"],original["item"])
+        self.assertEqual(self.store.profile(CHRISTMAS,MEMBER,DAY)["balance"],100)
+        with patch("bot.services.seasonal.secrets.randbelow",return_value=5) as draw:
+            gift = self.store.daily(CHRISTMAS,OTHER,DAY)
+            draw.assert_called_once_with(100)
+        self.assertEqual((gift["coins"],gift["item"]["rarity"]),(120,"mítico"))
+        special=datetime(2026,12,25,12,tzinfo=UTC)
+        with patch("bot.services.seasonal.secrets.randbelow",return_value=2) as draw:
+            special_gift=self.store.daily(CHRISTMAS,OTHER,special)
+            draw.assert_called_once_with(97)
+        self.assertEqual((special_gift["coins"],special_gift["item"]["rarity"]),(450,"mítico"))
+        view=self.admin.overview(CHRISTMAS,DAY)
+        self.assertEqual(view["dailyRules"],data)
+        self.assertEqual(view["audit"][0]["body"]["to"],data)
+        with self.assertRaisesRegex(SeasonalError,"settings_changed"):
+            self.admin.apply(CHRISTMAS,OTHER,"daily-rules",0,data,DAY)
+
+    def test_daily_rules_reject_invalid_totals_boolean_and_lower_christmas_reward(self):
+        valid = self.admin.overview(CHRISTMAS,DAY)["dailyRules"]
+        for data in [
+            {**valid, "weights":{**valid["weights"],"mítico":0}},
+            {**valid, "weights":{**valid["weights"],"mítico":True}},
+            {**valid, "christmasCoins":99},
+            {**valid, "dailyCoins":10001},
+        ]:
+            with self.subTest(data=data), self.assertRaisesRegex(SeasonalError,"invalid_daily_rules"):
+                self.admin.apply(CHRISTMAS,OTHER,"daily-rules",0,data,DAY)
+        self.assertEqual(self.admin.overview(CHRISTMAS,DAY)["revision"],0)
+
     def test_catalog_patches_only_explicit_changes_with_audit(self):
         self.store.daily(CHRISTMAS,MEMBER,DAY)
         self.store.buy(CHRISTMAS,MEMBER,"neve","existing-purchase",DAY)

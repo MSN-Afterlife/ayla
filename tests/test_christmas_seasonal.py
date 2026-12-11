@@ -266,6 +266,38 @@ class ChristmasAdminTests(TestCase):
         self.assertEqual(len(got["audit"]),1)
         self.assertEqual(got["audit"][0]["actor"],OTHER)
 
+    def test_catalog_patches_only_explicit_changes_with_audit(self):
+        self.store.daily(CHRISTMAS,MEMBER,DAY)
+        self.store.buy(CHRISTMAS,MEMBER,"neve","existing-purchase",DAY)
+        before = self.store.profile(CHRISTMAS,MEMBER,DAY)
+        old = next(i for i in self.admin.overview(CHRISTMAS,DAY)["catalog"] if i["sku"]=="neve")
+        patch = {"sku":"neve", "name":"  Floco de estimação  ", "rarity":"épico", "glyph":"☄️"}
+        self.assertEqual(self.admin.apply(CHRISTMAS,OTHER,"catalog",0,patch,DAY)["revision"],1)
+        snapshot = self.admin.overview(CHRISTMAS,DAY)
+        item = next(i for i in snapshot["catalog"] if i["sku"]=="neve")
+        self.assertEqual((item["name"],item["rarity"],item["glyph"]),("Floco de estimação","épico","☄️"))
+        self.assertEqual((item["price"],item["stock"]),(old["price"],old["stock"]))
+        self.assertEqual(snapshot["audit"][0]["body"]["to"],{k:item[k] for k in ("name","rarity","glyph")})
+        after = self.store.profile(CHRISTMAS,MEMBER,DAY)
+        self.assertEqual(before["balance"],after["balance"])
+        self.assertEqual(self.admin.apply(CHRISTMAS,OTHER,"catalog",1,patch,DAY)["revision"],1)
+
+    def test_catalog_rejects_unsafe_values_and_stale_stock(self):
+        for patch in [
+            {"name":"@everyone"}, {"name":"Texto\u202e"}, {"glyph":"<@123>"},
+            {"rarity":"nova"}, {"price":True}, {"stock":True}, {"invented":123},
+        ]:
+            with self.subTest(patch=patch), self.assertRaisesRegex(SeasonalError,"invalid_catalog_item"):
+                self.admin.apply(CHRISTMAS,OTHER,"catalog",0,{"sku":"neve",**patch},DAY)
+        self.admin.apply(CHRISTMAS,OTHER,"catalog",0,{"sku":"neve","stock":3},DAY)
+        self.store.daily(CHRISTMAS,MEMBER,DAY)
+        self.store.buy(CHRISTMAS,MEMBER,"neve","concurrent-stock-purchase",DAY)
+        with self.assertRaisesRegex(SeasonalError,"catalog_stock_changed"):
+            self.admin.apply(CHRISTMAS,OTHER,"catalog",1,{"sku":"neve","stock":10,"expected_stock":3},DAY)
+        snapshot = self.admin.overview(CHRISTMAS,DAY)
+        self.assertEqual(snapshot["revision"],1)
+        self.assertEqual(next(i for i in snapshot["catalog"] if i["sku"]=="neve")["stock"],2)
+
     def test_freeze_and_archive_keep_history_readable(self):
         self.store.daily(CHRISTMAS,MEMBER,DAY)
         state=self.admin.apply(CHRISTMAS,OTHER,"transition",0,{"state":"settlement"},DAY)

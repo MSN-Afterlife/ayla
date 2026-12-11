@@ -53,6 +53,7 @@ class SeasonalAdmin:
             s["decorations"] = c.execute("SELECT COUNT(*) FROM seasonal_decoration WHERE event=?", (event,)).fetchone()[0]
             s["catalog"] = [dict(row) for row in c.execute(
                 "SELECT sku,name,rarity,glyph,price,stock FROM seasonal_catalog WHERE event=? ORDER BY price,sku", (event,))]
+            s["dailyRules"] = self.store._daily_rules(c,event)
             s["audit"] = [{**dict(row), "body":json.loads(row["body"])} for row in c.execute(
                 """SELECT revision,actor,operation,body,recorded FROM seasonal_admin_audit
                    WHERE event=? ORDER BY revision DESC LIMIT 15""", (event,))]
@@ -149,6 +150,27 @@ class SeasonalAdmin:
                     WHERE event=? AND sku=?""", (*(new_item[field] for field in fields),event,sku))
                 changed = [field for field in fields if old[field] != new_item[field]]
                 change = {"sku":sku, "from":{f:old[f] for f in changed}, "to":{f:new_item[f] for f in changed}}
+            elif operation=="daily-rules":
+                if frozen:
+                    raise SeasonalError("event_locked")
+                weights, daily, special = data.get("weights"), data.get("dailyCoins"), data.get("christmasCoins")
+                if (set(data) != {"weights", "dailyCoins", "christmasCoins"}
+                        or not isinstance(weights,dict) or set(weights) != set(RARITY_WEIGHTS)
+                        or any(type(v) is not int or not 1 <= v <= 100 for v in weights.values())
+                        or sum(weights.values()) != 100
+                        or type(daily) is not int or type(special) is not int
+                        or not 1 <= daily <= special <= 10000):
+                    raise SeasonalError("invalid_daily_rules")
+                old = self.store._daily_rules(c,event)
+                # Canonical order keeps draw thresholds deterministic for equal settings.
+                weights = {rarity:weights[rarity] for rarity in RARITY_WEIGHTS}
+                updated = {"weights":weights, "dailyCoins":daily, "christmasCoins":special}
+                if old == updated:
+                    return previous
+                c.execute("""INSERT INTO seasonal_daily_rule(event,weights,daily_coins,christmas_coins) VALUES(?,?,?,?)
+                    ON CONFLICT(event) DO UPDATE SET weights=excluded.weights,daily_coins=excluded.daily_coins,
+                    christmas_coins=excluded.christmas_coins""", (event,json.dumps(weights),daily,special))
+                change = {"from":old, "to":updated}
             elif operation=="adjust":
                 member,delta,reason=data.get("member"),data.get("delta"),data.get("reason")
                 if previous["state"] not in ("active","settlement"):

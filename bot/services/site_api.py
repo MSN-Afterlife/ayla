@@ -25,6 +25,7 @@ from bot.services.seasonal_admin import SeasonalAdmin
 from bot.services.seasonal_mail import SeasonalMail
 from bot.services.seasonal_secret_santa import SeasonalSecretSanta
 from bot.services.seasonal_missions import SeasonalMissions
+from bot.services.seasonal_trades import SeasonalTrades
 
 
 class SiteApiServer:
@@ -398,7 +399,8 @@ class SiteApiServer:
             fn, args = getattr(self._seasonal, action), (member,)
         elif action not in ("tree", "tree-change", "vote", "gift", "inbox", "ranking", "mail-send",
                             "mail-inbox", "mail-report", "mail-settings", "santa-status",
-                            "santa-enroll", "santa-reserve", "mission-status", "mission-claim"):
+                            "santa-enroll", "santa-reserve", "mission-status", "mission-claim",
+                            "trade-list", "trade-propose", "trade-decide"):
             return error("unknown_action", 404)
         def display_name(member_id):
             if member_id is None:
@@ -458,6 +460,52 @@ class SiteApiServer:
                     for board in ("collector", "decorator", "spirit"):
                         for entry in result[board]:
                             entry["name"] = display_name(entry.pop("member"))
+            elif action in ("trade-list", "trade-propose", "trade-decide"):
+                # Verify both current parties for a proposed or accepted trade. No stage/prod fallback.
+                async def confirmed(identity):
+                    try:
+                        return not (await guild.fetch_member(int(identity))).bot
+                    except discord.NotFound:
+                        return False
+                async def consent_members(*ids):
+                    try:
+                        for ident in ids:
+                            if not await confirmed(ident):
+                                return error("guild_membership_required", 403)
+                    except discord.HTTPException:
+                        return error("guild_unavailable", 503)
+                    return None
+                bad = await consent_members(member)
+                if bad is not None:
+                    return bad
+                trades = SeasonalTrades(self._seasonal)
+                if action == "trade-list":
+                    result = await asyncio.to_thread(trades.view, CHRISTMAS, member)
+                    rows = result["incoming"] + result["outgoing"]
+                elif action == "trade-propose":
+                    recipient = data.get("recipient")
+                    if not isinstance(recipient, str) or not re.fullmatch(r"[1-9][0-9]{16,19}", recipient):
+                        return error("invalid_recipient", 400)
+                    peer_error = await consent_members(recipient)
+                    if peer_error is not None:
+                        return peer_error
+                    result = await asyncio.to_thread(trades.propose, CHRISTMAS, member, recipient,
+                        data.get("offered"), data.get("requested"), data.get("requestId"))
+                    rows = [result]
+                else:
+                    offer, choice = data.get("offer"), data.get("choice")
+                    if choice == "accept":
+                        sender = await asyncio.to_thread(trades.sender_for_accept, CHRISTMAS, member, offer)
+                        peer_error = await consent_members(sender)
+                        if peer_error is not None:
+                            return peer_error
+                    result = await asyncio.to_thread(trades.decide, CHRISTMAS, member, offer, choice)
+                    rows = [result]
+                for row in rows:
+                    peer = row["recipient"] if row["sender"] == member else row["sender"]
+                    row["peer"] = display_name(peer)
+                    row.pop("sender")
+                    row.pop("recipient")
             elif action in ("mission-status", "mission-claim"):
                 try:
                     fresh_member = await guild.fetch_member(int(member))

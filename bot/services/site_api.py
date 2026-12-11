@@ -26,6 +26,7 @@ from bot.services.seasonal_social import SeasonalSocial
 from bot.services.seasonal_admin import SeasonalAdmin
 from bot.services.seasonal_mail import SeasonalMail
 from bot.services.seasonal_secret_santa import SeasonalSecretSanta
+from bot.services.seasonal_missions import SeasonalMissions
 
 
 class SiteApiServer:
@@ -514,7 +515,7 @@ class SiteApiServer:
             fn, args = getattr(self._seasonal, action), (member,)
         elif action not in ("tree", "tree-change", "vote", "gift", "inbox", "ranking", "mail-send",
                             "mail-inbox", "mail-report", "mail-settings", "santa-status",
-                            "santa-enroll", "santa-reserve"):
+                            "santa-enroll", "santa-reserve", "mission-status", "mission-claim"):
             return error("unknown_action", 404)
         def display_name(member_id):
             if member_id is None:
@@ -574,6 +575,23 @@ class SiteApiServer:
                     for board in ("collector", "decorator", "spirit"):
                         for entry in result[board]:
                             entry["name"] = display_name(entry.pop("member"))
+            elif action in ("mission-status", "mission-claim"):
+                try:
+                    fresh_member = await guild.fetch_member(int(member))
+                except discord.NotFound:
+                    return error("guild_membership_required", 403)
+                except discord.HTTPException:
+                    return error("guild_unavailable", 503)
+                if fresh_member.bot:
+                    return error("guild_membership_required", 403)
+                missions = SeasonalMissions(self._seasonal)
+                if action == "mission-status":
+                    result = await asyncio.to_thread(missions.status, CHRISTMAS, member)
+                else:
+                    day = data.get("day")
+                    if not isinstance(day, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", day):
+                        return error("invalid_mission_day", 400)
+                    result = await asyncio.to_thread(missions.claim, CHRISTMAS, member, data.get("mission"), day)
             elif action.startswith("santa-"):
                 try:
                     fresh_member = await guild.fetch_member(int(member))

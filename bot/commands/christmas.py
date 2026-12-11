@@ -5,6 +5,7 @@ from discord import app_commands
 
 from bot.services.christmas import CHRISTMAS
 from bot.services.seasonal import SeasonalError
+from bot.services.seasonal_missions import MISSIONS, SeasonalMissions
 from bot.services.seasonal_trees import GLOBAL, SeasonalTrees
 from bot.services.seasonal_social import SeasonalSocial
 from bot.services.seasonal_mail import SeasonalMail
@@ -28,6 +29,8 @@ ERRORS = {
     "card_daily_limit": "Você já enviou três cartões hoje.",
     "self_card": "Escolha outro membro pra mandar o cartão.",
     "card_not_found": "Não encontrei esse cartão entre os que você recebeu.",
+    "invalid_mission": "Não encontrei essa missão.",
+    "mission_incomplete": "Termine a missão antes de resgatar.",
     "santa_not_configured": "O amigo secreto ainda não foi configurado.",
     "santa_enrollment_closed": "As inscrições já encerraram.",
     "santa_not_participant": "Você não está inscrito nesse sorteio.",
@@ -76,6 +79,30 @@ def setup_christmas_commands(bot, store):
             else:
                 body = f"🎁 +{r['coins']} Flocos e {i['glyph']} **{i['name']}** ({i['rarity']})!"
             await interaction.followup.send(body, ephemeral=True)
+
+    missions = app_commands.Group(name="missoes",description="Missões diárias de Natal",parent=natal)
+
+    @missions.command(name="ver",description="Veja as missões que viram à meia-noite de Brasília")
+    async def ver_missoes(interaction: discord.Interaction):
+        result = await execute(interaction,SeasonalMissions(store).status,str(interaction.user.id))
+        if result:
+            if result["state"] != "active":
+                text = "As missões ficam disponíveis apenas durante o evento."
+            else:
+                lines = []
+                for entry in result["missions"]:
+                    status = "Resgatada" if entry["claimed"] else "Pronta para resgatar" if entry["complete"] else "Pendente"
+                    lines.append(f"{entry['label']} · {entry['reward']} ❄️ · {status}")
+                text = "\n".join(lines) + "\nUse /natal missoes resgatar para receber os Flocos."
+            await interaction.followup.send(text,ephemeral=True)
+
+    @missions.command(name="resgatar",description="Receba os Flocos de uma missão concluída hoje")
+    @app_commands.choices(missao=[app_commands.Choice(name=spec[0],value=key) for key,spec in MISSIONS.items()])
+    async def resgatar_missao(interaction: discord.Interaction, missao: app_commands.Choice[str]):
+        result = await execute(interaction,SeasonalMissions(store).claim,str(interaction.user.id),missao.value)
+        if result:
+            text = "Você já resgatou essa missão hoje." if result["already_claimed"] else f"❄️ +{result['awarded']} Flocos."
+            await interaction.followup.send(text,ephemeral=True)
 
     @natal.command(name="enfeites", description="Veja o seu inventário natalino")
     async def enfeites(interaction: discord.Interaction):

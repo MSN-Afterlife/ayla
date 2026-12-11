@@ -1,0 +1,114 @@
+"""Versioned tree editor sharing the seasonal inventory transaction."""
+from .seasonal import SeasonalError
+
+PALETTE = ("esmeralda", "neve", "aurora", "rosa", "azul")
+ZONES = ("topo", "meio", "base")
+MIGRATION = (
+    """CREATE TABLE IF NOT EXISTS seasonal_tree(
+        event TEXT NOT NULL REFERENCES seasonal_event(id), owner TEXT NOT NULL,
+        version INTEGER NOT NULL DEFAULT 0, topo TEXT NOT NULL DEFAULT 'esmeralda',
+        meio TEXT NOT NULL DEFAULT 'esmeralda', base TEXT NOT NULL DEFAULT 'esmeralda',
+        PRIMARY KEY(event,owner))""",
+    """CREATE TABLE IF NOT EXISTS seasonal_decoration(
+        event TEXT NOT NULL, owner TEXT NOT NULL, row INTEGER NOT NULL, col INTEGER NOT NULL,
+        member TEXT NOT NULL, sku TEXT NOT NULL,
+        PRIMARY KEY(event,owner,row,col),
+        FOREIGN KEY(event,owner) REFERENCES seasonal_tree(event,owner),
+        FOREIGN KEY(event,member,sku) REFERENCES seasonal_inventory(event,member,sku))""",
+    """CREATE INDEX IF NOT EXISTS seasonal_decoration_inventory
+       ON seasonal_decoration(event,member,sku)""",
+)
+GLOBAL = "global"
+
+
+class SeasonalTrees:
+    def __init__(self, seasonal):
+        self.seasonal = seasonal
+
+    def initialize(self):
+        with self.seasonal.transaction() as c:
+            c.execute("""CREATE TABLE IF NOT EXISTS seasonal_schema_version(
+                        version INTEGER PRIMARY KEY)""")
+            if not c.execute("SELECT 1 FROM seasonal_schema_version WHERE version=2").fetchone():
+                for sql in MIGRATION:
+                    c.execute(sql)
+                c.execute("INSERT INTO seasonal_schema_version VALUES(2)")
+
+    @staticmethod
+    def width(owner, row):
+        return row * 2 + 1 if owner == GLOBAL else row + 1
+
+    @classmethod
+    def location(cls, owner, row, col):
+        height = 30 if owner == GLOBAL else 12
+        if type(row) is not int or type(col) is not int or not 0 <= row < height or not 0 <= col < cls.width(owner, row):
+            raise SeasonalError("invalid_tree_position")
+
+    def _snapshot(self, c, event, owner, viewer, state):
+        tree = c.execute("SELECT * FROM seasonal_tree WHERE event=? AND owner=?", (event, owner)).fetchone()
+        placements = c.execute(
+            """SELECT d.row, d.col, d.sku, d.member, k.name, k.glyph
+            FROM seasonal_decoration d JOIN seasonal_catalog k ON k.event=d.event AND k.sku=d.sku
+            WHERE d.event=? AND d.owner=? ORDER BY d.row,d.col""", (event, owner),
+        )
+        return {
+            "scope": "global" if owner == GLOBAL else "personal",
+            "state": state, "revision": tree["version"] if tree else 0,
+            "height": 30 if owner == GLOBAL else 12,
+            "colors": {zone: tree[zone] if tree else "esmeralda" for zone in ZONES},
+            "placements": [{"row": r["row"], "col": r["col"], "sku": r["sku"], "name": r["name"],
+                            "glyph": r["glyph"], "mine": r["member"] == viewer} for r in placements],
+        }
+
+    def read(self, event, viewer, owner, now=None):
+        with self.seasonal.transaction(write=False) as c:
+            state = self.seasonal._event(c, event, self.seasonal._local_date(now))
+            return self._snapshot(c, event, owner, viewer, state)
+
+    def change(self, event, member, owner, operation, revision, *, row=None, col=None, sku=None,
+               zone=None, color=None, now=None):
+        if owner not in (member, GLOBAL):
+            raise SeasonalError("not_tree_owner")
+        if type(revision) is not int or not 0 <= revision < 2**53:
+            raise SeasonalError("invalid_revision")
+        if operation == "paint":
+            if owner == GLOBAL or zone not in ZONES or color not in PALETTE:
+                raise SeasonalError("invalid_tree_color")
+        elif operation in ("place", "remove"):
+            self.location(owner, row, col)
+        else:
+            raise SeasonalError("invalid_tree_operation")
+        with self.seasonal.transaction() as c:
+            state = self.seasonal._event(c, event, self.seasonal._local_date(now), require_active=True)
+            c.execute("INSERT OR IGNORE INTO seasonal_tree(event,owner) VALUES(?,?)", (event, owner))
+            if c.execute("SELECT version FROM seasonal_tree WHERE event=? AND owner=?", (event, owner)).fetchone()[0] != revision:
+                raise SeasonalError("tree_changed")
+            if operation == "paint":
+                # Only fixed column names can reach this SQL expression.
+                column = {"topo": "topo", "meio": "meio", "base": "base"}[zone]
+                c.execute(f"UPDATE seasonal_tree SET {column}=? WHERE event=? AND owner=?", (color, event, owner))
+            elif operation == "remove":
+                changed = c.execute(
+                    "DELETE FROM seasonal_decoration WHERE event=? AND owner=? AND row=? AND col=? AND member=?",
+                    (event, owner, row, col, member),
+                ).rowcount
+                if changed != 1:
+                    raise SeasonalError("decoration_not_owned")
+            else:
+                if c.execute("SELECT 1 FROM seasonal_decoration WHERE event=? AND owner=? AND row=? AND col=?",
+                             (event, owner, row, col)).fetchone():
+                    raise SeasonalError("slot_occupied")
+                quantity = c.execute("SELECT quantity FROM seasonal_inventory WHERE event=? AND member=? AND sku=?",
+                                     (event, member, sku)).fetchone()
+                in_use = c.execute("SELECT COUNT(*) FROM seasonal_decoration WHERE event=? AND member=? AND sku=?",
+                                   (event, member, sku)).fetchone()[0]
+                if not quantity or quantity[0] <= in_use:
+                    raise SeasonalError("ornament_unavailable")
+                if owner == GLOBAL:
+                    placed = c.execute("SELECT COUNT(*) FROM seasonal_decoration WHERE event=? AND owner=? AND member=?",
+                                       (event, GLOBAL, member)).fetchone()[0]
+                    if placed >= 12:
+                        raise SeasonalError("global_tree_limit")
+                c.execute("INSERT INTO seasonal_decoration VALUES(?,?,?,?,?,?)", (event, owner, row, col, member, sku))
+            c.execute("UPDATE seasonal_tree SET version=version+1 WHERE event=? AND owner=?", (event, owner))
+            return self._snapshot(c, event, owner, member, state)

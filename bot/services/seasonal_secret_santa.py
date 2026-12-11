@@ -117,13 +117,27 @@ class SeasonalSecretSanta:
                 self._audit(c, event, member, "joined" if joining else "withdrew", day)
             return {"enrolled": joining}
 
+    def overview(self, event):
+        """Staff sees dates and aggregate totals, never a pairing list."""
+        with self.store.transaction(write=False) as c:
+            obj = c.execute("SELECT * FROM seasonal_santa_round WHERE event=?", (event,)).fetchone()
+            if not obj:
+                return {"state": "not_configured", "participants": 0, "reserved": 0}
+            p = c.execute("SELECT COUNT(*) FROM seasonal_santa_participant WHERE event=?", (event,)).fetchone()[0]
+            r = c.execute("SELECT COUNT(*) FROM seasonal_santa_assignment WHERE event=? AND sku IS NOT NULL",
+                          (event,)).fetchone()[0]
+            return {"state": obj["state"], "draw_day": obj["draw_day"], "reveal_day": obj["reveal_day"],
+                    "participants": p, "reserved": r}
+
     def status(self, event, member, now=None):
         """No list of members, other assignments, or inbound sender before reveal."""
         day = self.store._local_date(now)
         with self.store.transaction(write=False) as c:
-            self.store._event(c, event, day)
+            phase = self.store._event(c, event, day)
             obj = self._round(c, event)
             p = {"state": obj["state"], "draw_day": obj["draw_day"], "reveal_day": obj["reveal_day"],
+                 "entry_open": obj["state"] == "enrolling" and day < obj["draw_day"] and phase in ("scheduled", "active"),
+                 "gift_open": obj["state"] == "drawn" and day < obj["reveal_day"] and phase == "active",
                  "enrolled": bool(c.execute("SELECT 1 FROM seasonal_santa_participant WHERE event=? AND member=?",
                                             (event, member)).fetchone())}
             if obj["state"] in ("drawn", "complete"):

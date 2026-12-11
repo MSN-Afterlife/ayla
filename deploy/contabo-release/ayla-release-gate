@@ -22,7 +22,8 @@ case "$verb" in
                 path=$(/usr/bin/readlink -f /opt/ayla/prod/current || true)
                 live=$(/usr/bin/docker inspect --format '{{.Config.Image}} {{.State.Health.Status}}' ayla-prod-bot ayla-prod-site-api 2>/dev/null || true)
                 expected=$(printf '%s\n%s' "ayla-bot:prod-$sha healthy" "ayla-site-api:prod-$sha healthy")
-                if [[ -f "$request" && "$path" == "/opt/ayla/prod/releases/$sha" && "$live" == "$expected" ]]; then
+                audio=$(/usr/bin/docker inspect --format '{{.State.Health.Status}}' ayla-prod-lavalink 2>/dev/null || true)
+                if [[ -f "$request" && "$path" == "/opt/ayla/prod/releases/$sha" && "$live" == "$expected" && "$audio" == healthy ]]; then
                     printf '%s\n' RELEASE_SUCCEEDED
                 else
                     printf '%s\n' RELEASE_FAILED

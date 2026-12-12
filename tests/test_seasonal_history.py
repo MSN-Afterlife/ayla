@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from unittest import TestCase
 
 from bot.services.christmas import CHRISTMAS,setup_christmas_store
+from bot.services.seasonal_admin import SeasonalAdmin
 from bot.services.seasonal_history import SeasonalHistory
 
 DAY=datetime(2026,12,20,12,tzinfo=timezone.utc)
@@ -17,12 +18,18 @@ class SeasonalHistoryTests(TestCase):
         self.addCleanup(tmp.cleanup)
         self.store=setup_christmas_store(SimpleNamespace(seasonal_database_path=Path(tmp.name)/"event.sqlite3",
                                                       christmas_start="2026-12-15",christmas_end="2027-01-06"))
+        admin=SeasonalAdmin(self.store)
+        admin.apply(CHRISTMAS,"123456789012345678","decoration-save",0,
+                    {"sku":"floco-teste","name":"Floco de teste","rarity":"comum","glyph":"❄️",
+                     "price":30,"stock":None,"areas":["branch"]},DAY)
+        admin.apply(CHRISTMAS,"123456789012345678","decoration-publish",1,
+                    {"sku":"floco-teste","published":True},DAY)
         self.history=SeasonalHistory(self.store)
 
     def test_read_only_view_omits_private_details_and_zero_markers(self):
         self.store.daily(CHRISTMAS,A,DAY)
         self.store.daily(CHRISTMAS,B,DAY)
-        self.store.buy(CHRISTMAS,A,"neve","snow-test-sku",DAY)
+        self.store.buy(CHRISTMAS,A,"floco-teste","snow-test-sku",DAY)
         with self.store.transaction() as c:
             self.store._record(c,CHRISTMAS,A,"activity:decorate","never-surface",0,{"hidden":B})
             self.store._record(c,CHRISTMAS,A,"admin","never-surface",1,{"actor":B,"reason":"sensitive"})

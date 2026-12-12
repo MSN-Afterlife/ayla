@@ -322,6 +322,8 @@ class SiteApiServer:
             operation = body.get("operation")
             if operation == "overview":
                 result = await asyncio.to_thread(admin.overview, CHRISTMAS)
+            elif operation == "decorations":
+                result = await asyncio.to_thread(admin.decoration_overview, CHRISTMAS)
             elif operation in ("santa-overview", "santa-configure", "santa-cancel"):
                 santa = SeasonalSecretSanta(self._seasonal)
                 data = body.get("data")

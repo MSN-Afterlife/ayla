@@ -146,9 +146,17 @@ def setup_christmas_commands(bot, store):
     async def loja(interaction: discord.Interaction):
         r = await execute(interaction, store.shop)
         if r:
-            body = "\n".join(f"{i['glyph']} **{i['name']}** · {i['price']} ❄️ · `{i['sku']}`"
-                             + (" (esgotado)" if i["stock"] == 0 else "") for i in r["items"])
-            await interaction.followup.send(body or "Loja sem itens no momento.", ephemeral=True)
+            pages = [""]
+            for i in r["items"]:
+                line = f"{i['glyph']} **{i['name']}** · {i['rarity']} · {i['price']} ❄️ · `{i['sku']}`"
+                if i["stock"] == 0:
+                    line += " (esgotado)"
+                if len(pages[-1]) + len(line) >= 1750:
+                    pages.append("")
+                pages[-1] += line + "\n"
+            for page in pages:
+                await interaction.followup.send(page or "Nenhum enfeite publicado na loja ainda.",
+                    ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
     @natal.command(name="comprar", description="Compre um enfeite com Flocos")
     async def comprar(interaction: discord.Interaction, enfeite: str):
@@ -162,7 +170,7 @@ def setup_christmas_commands(bot, store):
         r = await asyncio.to_thread(store.shop, CHRISTMAS)
         q = current.casefold()
         return [
-            app_commands.Choice(name=f"{i['glyph']} {i['name']} · {i['price']} Flocos", value=i["sku"])
+            app_commands.Choice(name=f"{i['glyph']} {i['name']} · {i['price']} Flocos"[:100], value=i["sku"])
             for i in r["items"] if i["stock"] != 0 and q in (i["sku"] + " " + i["name"]).casefold()
         ][:25]
 

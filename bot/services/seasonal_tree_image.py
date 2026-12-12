@@ -1,4 +1,5 @@
 """Original, dependency-free vector-style artwork for Discord tree snapshots."""
+from base64 import b64decode
 from hashlib import blake2s
 from io import BytesIO
 from math import cos, pi, sin
@@ -87,7 +88,20 @@ def _ornament(d, x, y, r, sku):
         d.ellipse((x-r*.44,y-r*.5,x,y-r*.06),fill=stroke)
 
 
-def _draw_scene(d, tree):
+def _custom(image, assets, cache, sku, x, y, size):
+    raw=assets.get(sku)
+    if not raw:
+        return False
+    key=(sku,size)
+    if key not in cache:
+        with Image.open(BytesIO(b64decode(raw))) as src:
+            cache[key]=ImageOps.contain(src.convert("RGBA"),(size,size))
+    icon=cache[key]
+    image.paste(icon,(round(x-icon.width/2),round(y-icon.height/2)),icon)
+    return True
+
+
+def _draw_scene(image, d, tree, assets, cache):
     areas = {entry["row"]: entry for entry in tree.get("areas", ())}
     for item in sorted(tree.get("scene", ()), key=lambda p: (p["row"], p["col"])):
         area = areas.get(item["row"])
@@ -105,12 +119,15 @@ def _draw_scene(d, tree):
             for px, py in points[::2]:
                 d.line((px - 5, py - 8, px + 4, py + 7), fill="#80D83C", width=2)
             for px, py in points[2::6]:
-                _ornament(d, px, py, 7, item["sku"])
+                if not _custom(image,assets,cache,item["sku"],px,py,24):
+                    _ornament(d, px, py, 7, item["sku"])
         else:
             if area["id"] == "ground":
                 d.ellipse((x - 24, image_y + 8, x + 24, image_y + 17), fill="#5082a2")
             if area["id"] == "sky":
                 d.line((x - 9, image_y + 18, x + 5, image_y + 18), fill="#F2FBFF", width=2)
+            if _custom(image,assets,cache,item["sku"],x,image_y,65 if area["id"]=="crown" else 48):
+                continue
             if area["id"] == "crown" and item["sku"] == "estrela":
                 d.polygon(_star(x, image_y, 39), fill="#FFC94D", outline="#FFF0B5", width=3)
             else:
@@ -169,6 +186,7 @@ def render_tree(tree, *, owner_name=None, owner_avatar=None):
     d.rounded_rectangle((441,735,519,830),radius=9,fill="#784838",outline="#bf8b61",width=3)
     _branches(image,d,tree["colors"])
     height = tree["height"]
+    assets,cache=tree.get("assets",{}),{}
     for item in sorted(tree["placements"], key=lambda p:(p["row"],p["col"])):
         row, col = item["row"], item["col"]
         columns = row*(2 if global_tree else 1)
@@ -176,8 +194,9 @@ def render_tree(tree, *, owner_name=None, owner_avatar=None):
         progress = (row+.5)/height
         x = 480+across*(14+progress*251)
         y = 223+progress*544
-        _ornament(d,x,y,4 if global_tree else 14,item["sku"])
-    _draw_scene(d, tree)
+        if not _custom(image,assets,cache,item["sku"],x,y,13 if global_tree else 35):
+            _ornament(d,x,y,4 if global_tree else 14,item["sku"])
+    _draw_scene(image, d, tree, assets, cache)
     d.rounded_rectangle((46,860,914,919),radius=14,fill="#071D38",outline="#69D5F5",width=1)
     if global_tree:
         count = len(tree["placements"]) + len(tree.get("scene", ()))

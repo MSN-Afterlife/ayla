@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -45,7 +46,7 @@ class TreeAreaTests(TestCase):
         x = Image.open(baseline).convert("RGB")
         y = Image.open(render_tree(with_star)).convert("RGB")
         self.assertNotEqual(x.getpixel((480,184)),y.getpixel((480,184)))
-        self.assertEqual(y.getpixel((480,184)),(255,227,131))
+        self.assertEqual(y.getpixel((480,184)),(255,201,77))
         self.assertEqual(ImageChops.difference(x,y).getbbox()[1],145)
         self.assertEqual(with_star["placements"],old["placements"])
         self.assertEqual(with_star["scene"][0]["sku"],"estrela")
@@ -54,6 +55,19 @@ class TreeAreaTests(TestCase):
         other = self.trees.read(CHRISTMAS,B,A,AFTER)
         self.assertFalse(other["placements"][0]["mine"])
         self.assertEqual(other["height"],12)
+
+    def test_owner_footer_uses_avatar_and_does_not_mark_collective_tree(self):
+        face=BytesIO()
+        Image.new("RGB",(128,128),(90,18,214)).save(face,"PNG")
+        personal=self.trees.read(CHRISTMAS,A,A,NOW)
+        parsed=Image.open(render_tree(personal,owner_name="Nick de teste",owner_avatar=face.getvalue()))
+        self.assertEqual(parsed.getpixel((87,890)),(90,18,214))
+        fallback=render_tree(personal,owner_name="Nick de teste",owner_avatar=b"broken")
+        self.assertNotEqual(fallback.getvalue(),render_tree(personal,owner_name="Outro nick").getvalue())
+        collective=self.trees.read(CHRISTMAS,A,GLOBAL,NOW)
+        blank=render_tree(collective).getvalue()
+        self.assertEqual(blank,render_tree(collective,owner_name="Outro nick",owner_avatar=face.getvalue()).getvalue())
+        self.assertLess(len(fallback.getbuffer()),500_000)
 
     def test_global_extras_share_limits_inventory_ownership_and_revision(self):
         value = self.put(A,A,0,100,0,"estrela")

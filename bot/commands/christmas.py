@@ -169,10 +169,14 @@ def setup_christmas_commands(bot, store):
     @natal.command(name="arvore", description="Veja sua árvore ou visite a de outro membro")
     async def arvore(interaction: discord.Interaction, membro: discord.Member | None = None):
         viewer = str(interaction.user.id)
-        owner = str(membro.id) if membro else viewer
-        tree = await execute(interaction, SeasonalTrees(store).read, viewer, owner)
+        owner = membro if membro is not None else interaction.user
+        tree = await execute(interaction, SeasonalTrees(store).read, viewer, str(owner.id))
         if tree:
-            png = await asyncio.to_thread(render_tree, tree)
+            try:
+                portrait = await asyncio.wait_for(owner.display_avatar.with_format("png").with_size(128).read(), 3)
+            except (TimeoutError, discord.HTTPException, OSError):
+                portrait = None
+            png = await asyncio.to_thread(render_tree, tree, owner_name=owner.display_name, owner_avatar=portrait)
             await interaction.followup.send(
                 "🎄 Árvore pessoal. Abra a central do Natal no site para decorar a sua.",
                 file=discord.File(png, filename="arvore.png"), ephemeral=True,

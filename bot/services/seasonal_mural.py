@@ -91,7 +91,7 @@ class ChristmasMural:
         embed = discord.Embed(title="🎄 Árvore comunitária do MSN",
             url=self.community_portal, description=f"**{label}** · {occupied}/{capacity} enfeites.\n"
             f"[{action}]({self.community_portal})",
-            color=0x43A897)
+            color=0x1269B0)
         embed.set_image(url="attachment://arvore-msn.png")
         return embed
 

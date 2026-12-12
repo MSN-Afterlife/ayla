@@ -1,3 +1,5 @@
+from unicodedata import category, normalize
+
 """Versioned tree editor sharing the seasonal inventory transaction."""
 from .seasonal import SeasonalError
 from .seasonal_missions import DECORATION_SOURCE
@@ -53,6 +55,9 @@ class SeasonalTrees:
                 for sql in MIGRATION:
                     c.execute(sql)
                 c.execute("INSERT INTO seasonal_schema_version VALUES(2)")
+            c.execute("""CREATE TABLE IF NOT EXISTS seasonal_tree_name(
+                        event TEXT NOT NULL, owner TEXT NOT NULL, name TEXT NOT NULL,
+                        PRIMARY KEY(event,owner), FOREIGN KEY(event,owner) REFERENCES seasonal_tree(event,owner))""")
 
     @staticmethod
     def width(owner, row):
@@ -77,6 +82,8 @@ class SeasonalTrees:
         )
         height = 30 if owner == GLOBAL else 12
         areas = scene_areas(owner)
+        title = None if owner == GLOBAL else c.execute(
+            "SELECT name FROM seasonal_tree_name WHERE event=? AND owner=?", (event,owner)).fetchone()
         branch_items, scene_items = [], []
         for r in placements:
             item = {"row": r["row"], "col": r["col"], "sku": r["sku"], "name": r["name"],
@@ -86,6 +93,7 @@ class SeasonalTrees:
             "scope": "global" if owner == GLOBAL else "personal",
             "state": state, "revision": tree["version"] if tree else 0,
             "height": height,
+            "name": title["name"] if title else None,
             "colors": {zone: tree[zone] if tree else "esmeralda" for zone in ZONES},
             "placements": branch_items,
             "areas": areas,
@@ -98,7 +106,7 @@ class SeasonalTrees:
             return self._snapshot(c, event, owner, viewer, state)
 
     def change(self, event, member, owner, operation, revision, *, row=None, col=None, sku=None,
-               zone=None, color=None, now=None):
+               zone=None, color=None, name=None, now=None):
         if owner not in (member, GLOBAL):
             raise SeasonalError("not_tree_owner")
         if type(revision) is not int or not 0 <= revision < 2**53:
@@ -106,6 +114,14 @@ class SeasonalTrees:
         if operation == "paint":
             if owner == GLOBAL or zone not in ZONES or color not in PALETTE:
                 raise SeasonalError("invalid_tree_color")
+        elif operation == "rename":
+            if owner == GLOBAL or not isinstance(name,str) or len(name)>64:
+                raise SeasonalError("invalid_tree_name")
+            name=normalize("NFC",name).strip(" ")
+            if not 1 <= len(name) <= 32 or not any(ch.isalnum() for ch in name) or any(
+                not (category(ch)[0] in "LNM" or ch in " -'!?&") for ch in name
+            ):
+                raise SeasonalError("invalid_tree_name")
         elif operation in ("place", "remove"):
             self.location(owner, row, col)
         else:
@@ -120,6 +136,9 @@ class SeasonalTrees:
                 # Only fixed column names can reach this SQL expression.
                 column = {"topo": "topo", "meio": "meio", "base": "base"}[zone]
                 c.execute(f"UPDATE seasonal_tree SET {column}=? WHERE event=? AND owner=?", (color, event, owner))
+            elif operation == "rename":
+                c.execute("""INSERT INTO seasonal_tree_name VALUES(?,?,?)
+                             ON CONFLICT(event,owner) DO UPDATE SET name=excluded.name""",(event,owner,name))
             elif operation == "remove":
                 changed = c.execute(
                     "DELETE FROM seasonal_decoration WHERE event=? AND owner=? AND row=? AND col=? AND member=?",

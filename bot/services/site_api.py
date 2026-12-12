@@ -430,6 +430,7 @@ class SiteApiServer:
                     result = await asyncio.to_thread(
                         tree.change, CHRISTMAS, member, owner, data.get("operation"), data.get("revision"),
                         row=data.get("row"), col=data.get("col"), sku=sku, zone=data.get("zone"), color=data.get("color"),
+                        name=data.get("name"),
                     )
             elif action in ("vote", "gift", "inbox", "ranking", "gift-schedule", "gift-outgoing", "gift-cancel"):
                 social = SeasonalSocial(self._seasonal)

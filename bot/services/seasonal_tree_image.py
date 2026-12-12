@@ -118,7 +118,10 @@ def render_tree(tree, *, owner_name=None, owner_avatar=None):
     d.rounded_rectangle((46,46,914,133),radius=20,fill="#071D38",outline="#B5F2FF",width=2)
     font = ImageFont.load_default(size=39)
     small = ImageFont.load_default(size=25)
-    d.text((480,88),"Pinheiro do MSN" if global_tree else "Meu pinheiro",font=font,fill="#F2FBFF",anchor="mm")
+    title = "Pinheiro do MSN" if global_tree else tree.get("name") or "Meu pinheiro"
+    while d.textlength(title,font=font)>790 and font.size>18:
+        font=ImageFont.load_default(size=font.size-1)
+    d.text((480,88),title,font=font,fill="#F2FBFF",anchor="mm")
     for i in range(121):
         x, y = 45 + (i*131)%869, 161 + (i*i*71+i*19)%653
         r = 1 if i%7 else 2

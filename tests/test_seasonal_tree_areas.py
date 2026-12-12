@@ -69,6 +69,26 @@ class TreeAreaTests(TestCase):
         self.assertEqual(blank,render_tree(collective,owner_name="Outro nick",owner_avatar=face.getvalue()).getvalue())
         self.assertLess(len(fallback.getbuffer()),500_000)
 
+    def test_personal_name_is_optional_owned_and_available_after_close(self):
+        before=self.trees.read(CHRISTMAS,A,A,NOW)
+        self.assertIsNone(before["name"])
+        change=lambda member,owner,name,revision,day=NOW: self.trees.change(
+            CHRISTMAS,member,owner,"rename",revision,name=name,now=day)
+        for bad in ("@everyone","https://example.invalid"," ","&"*32,"neve\nvitória","x"*33,23):
+            with self.assertRaisesRegex(SeasonalError,"invalid_tree_name"):
+                change(A,A,bad,0)
+        with self.assertRaisesRegex(SeasonalError,"invalid_tree_name"):
+            change(A,GLOBAL,"Mais neve",0)
+        with self.assertRaisesRegex(SeasonalError,"not_tree_owner"):
+            change(B,A,"Mais neve",0)
+        after=change(A,A,"  Inverno Mágico!  ",0)
+        self.assertEqual(after["name"],"Inverno Mágico!")
+        self.assertEqual(after["revision"],1)
+        self.assertNotEqual(render_tree(before).getvalue(),render_tree(after).getvalue())
+        self.assertEqual(self.trees.read(CHRISTMAS,B,A,AFTER)["name"],"Inverno Mágico!")
+        with self.assertRaisesRegex(SeasonalError,"event_not_active"):
+            change(A,A,"Neve",1,AFTER)
+
     def test_global_extras_share_limits_inventory_ownership_and_revision(self):
         value = self.put(A,A,0,100,0,"estrela")
         with self.assertRaisesRegex(SeasonalError,"ornament_unavailable"):

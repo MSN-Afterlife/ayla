@@ -85,12 +85,13 @@ class ChristmasMural:
     def _embed(self, tree):
         label = {"draft": "Em preparação", "scheduled": "Abre em breve", "active": "Aberto",
                  "settlement": "Encerrado", "archived": "Arquivado"}.get(tree["state"], "Indisponível")
-        capacity = tree["height"] ** 2
+        capacity = tree["height"] ** 2 + sum(len(a["points"]) for a in tree.get("areas", ()))
+        occupied = len(tree["placements"]) + len(tree.get("scene", ()))
         action = "Decorar a árvore do MSN" if tree["state"] == "active" else "Ver a árvore do MSN"
         embed = discord.Embed(title="🎄 Árvore comunitária do MSN",
-            url=self.community_portal, description=f"**{label}** · {len(tree['placements'])}/{capacity} enfeites.\n"
+            url=self.community_portal, description=f"**{label}** · {occupied}/{capacity} enfeites.\n"
             f"[{action}]({self.community_portal})",
-            color=0x43A897)
+            color=0x1269B0)
         embed.set_image(url="attachment://arvore-msn.png")
         return embed
 

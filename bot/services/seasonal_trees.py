@@ -1,3 +1,5 @@
+from unicodedata import category, normalize
+
 """Versioned tree editor sharing the seasonal inventory transaction."""
 from .seasonal import SeasonalError
 from .seasonal_missions import DECORATION_SOURCE
@@ -20,6 +22,25 @@ MIGRATION = (
        ON seasonal_decoration(event,member,sku)""",
 )
 GLOBAL = "global"
+# Existing branch coordinates never move. These stable rows share the same
+# inventory, atomic revision, and ownership as branches. The layout uses
+# the same coordinates on the site and Discord snapshots.
+SCENE = (
+    (102, "sky", "No ar",
+     ((154,181),(282,107),(678,107),(806,181)),
+     ((104,237),(188,162),(282,98),(372,48),(588,48),(678,98),(772,162),(856,237))),
+    (103, "crown", "Ponteira", ((480,39),), ((480,39),)),
+    (101, "garland", "Festões", ((480,375),(480,540)), ((480,254),(480,397),(480,540))),
+    (100, "ground", "Pé da árvore", tuple((x,676) for x in range(288,673,96)),
+     tuple((x,676) for x in range(144,817,84))),
+)
+GARLAND_WIDTH = {254:110, 375:180, 397:194, 540:272}
+
+
+def scene_areas(owner):
+    return [{"row": row, "id": area, "label": label, "points": global_ if owner == GLOBAL else own}
+            for row, area, label, own, global_ in SCENE]
+
 
 
 class SeasonalTrees:
@@ -34,6 +55,9 @@ class SeasonalTrees:
                 for sql in MIGRATION:
                     c.execute(sql)
                 c.execute("INSERT INTO seasonal_schema_version VALUES(2)")
+            c.execute("""CREATE TABLE IF NOT EXISTS seasonal_tree_name(
+                        event TEXT NOT NULL, owner TEXT NOT NULL, name TEXT NOT NULL,
+                        PRIMARY KEY(event,owner), FOREIGN KEY(event,owner) REFERENCES seasonal_tree(event,owner))""")
 
     @staticmethod
     def width(owner, row):
@@ -42,8 +66,12 @@ class SeasonalTrees:
     @classmethod
     def location(cls, owner, row, col):
         height = 30 if owner == GLOBAL else 12
-        if type(row) is not int or type(col) is not int or not 0 <= row < height or not 0 <= col < cls.width(owner, row):
-            raise SeasonalError("invalid_tree_position")
+        if type(row) is int and type(col) is int:
+            if 0 <= row < height and 0 <= col < cls.width(owner, row):
+                return
+            if any(row == area["row"] and 0 <= col < len(area["points"]) for area in scene_areas(owner)):
+                return
+        raise SeasonalError("invalid_tree_position")
 
     def _snapshot(self, c, event, owner, viewer, state):
         tree = c.execute("SELECT * FROM seasonal_tree WHERE event=? AND owner=?", (event, owner)).fetchone()
@@ -52,13 +80,24 @@ class SeasonalTrees:
             FROM seasonal_decoration d JOIN seasonal_catalog k ON k.event=d.event AND k.sku=d.sku
             WHERE d.event=? AND d.owner=? ORDER BY d.row,d.col""", (event, owner),
         )
+        height = 30 if owner == GLOBAL else 12
+        areas = scene_areas(owner)
+        title = None if owner == GLOBAL else c.execute(
+            "SELECT name FROM seasonal_tree_name WHERE event=? AND owner=?", (event,owner)).fetchone()
+        branch_items, scene_items = [], []
+        for r in placements:
+            item = {"row": r["row"], "col": r["col"], "sku": r["sku"], "name": r["name"],
+                    "glyph": r["glyph"], "mine": r["member"] == viewer}
+            (branch_items if r["row"] < height else scene_items).append(item)
         return {
             "scope": "global" if owner == GLOBAL else "personal",
             "state": state, "revision": tree["version"] if tree else 0,
-            "height": 30 if owner == GLOBAL else 12,
+            "height": height,
+            "name": title["name"] if title else None,
             "colors": {zone: tree[zone] if tree else "esmeralda" for zone in ZONES},
-            "placements": [{"row": r["row"], "col": r["col"], "sku": r["sku"], "name": r["name"],
-                            "glyph": r["glyph"], "mine": r["member"] == viewer} for r in placements],
+            "placements": branch_items,
+            "areas": areas,
+            "scene": scene_items,
         }
 
     def read(self, event, viewer, owner, now=None):
@@ -67,7 +106,7 @@ class SeasonalTrees:
             return self._snapshot(c, event, owner, viewer, state)
 
     def change(self, event, member, owner, operation, revision, *, row=None, col=None, sku=None,
-               zone=None, color=None, now=None):
+               zone=None, color=None, name=None, now=None):
         if owner not in (member, GLOBAL):
             raise SeasonalError("not_tree_owner")
         if type(revision) is not int or not 0 <= revision < 2**53:
@@ -75,6 +114,14 @@ class SeasonalTrees:
         if operation == "paint":
             if owner == GLOBAL or zone not in ZONES or color not in PALETTE:
                 raise SeasonalError("invalid_tree_color")
+        elif operation == "rename":
+            if owner == GLOBAL or not isinstance(name,str) or len(name)>64:
+                raise SeasonalError("invalid_tree_name")
+            name=normalize("NFC",name).strip(" ")
+            if not 1 <= len(name) <= 32 or not any(ch.isalnum() for ch in name) or any(
+                not (category(ch)[0] in "LNM" or ch in " -'!?&") for ch in name
+            ):
+                raise SeasonalError("invalid_tree_name")
         elif operation in ("place", "remove"):
             self.location(owner, row, col)
         else:
@@ -89,6 +136,9 @@ class SeasonalTrees:
                 # Only fixed column names can reach this SQL expression.
                 column = {"topo": "topo", "meio": "meio", "base": "base"}[zone]
                 c.execute(f"UPDATE seasonal_tree SET {column}=? WHERE event=? AND owner=?", (color, event, owner))
+            elif operation == "rename":
+                c.execute("""INSERT INTO seasonal_tree_name VALUES(?,?,?)
+                             ON CONFLICT(event,owner) DO UPDATE SET name=excluded.name""",(event,owner,name))
             elif operation == "remove":
                 changed = c.execute(
                     "DELETE FROM seasonal_decoration WHERE event=? AND owner=? AND row=? AND col=? AND member=?",

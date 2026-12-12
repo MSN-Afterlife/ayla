@@ -14,11 +14,49 @@ COLORS = {"esmeralda": "#119B60", "neve": "#B5F2FF", "aurora": "#9565E8",
           "rosa": "#D92E49", "azul": "#1269B0"}
 LIGHTS = ("#FFC94D", "#FFF0B5", "#69D5F5", "#D92E49", "#9565E8", "#80D83C")
 ZONES = ("topo", "meio", "base")
+BRANCHES = {
+    "base": "M480 278 C415 350 324 439 178 557 C139 589 104 611 112 631 C124 653 196 663 240 637 C278 669 354 668 392 643 C437 675 519 679 562 641 C605 670 686 664 719 638 C760 661 835 653 845 630 C853 612 821 588 782 557 C638 443 545 350 480 278 Z",
+    "meio": "M480 145 C430 226 347 316 260 411 C231 443 208 465 216 480 C228 498 279 500 310 480 C338 507 397 509 433 488 C460 514 501 514 532 488 C567 510 623 502 650 481 C681 500 735 495 744 477 C750 460 724 436 700 410 C610 313 534 225 480 145 Z",
+    "topo": "M480 43 C462 45 448 98 418 151 C393 197 352 246 323 288 C306 312 309 326 328 330 C352 335 374 324 389 314 C407 335 448 337 470 319 C497 341 540 333 558 314 C583 331 626 336 638 321 C652 307 629 281 610 256 C551 176 519 111 501 71 C492 49 486 44 480 43 Z",
+}
 
 
 def _mix(first, second, amount):
-    a, b = ImageColor.getrgb(first), ImageColor.getrgb(second)
+    a = ImageColor.getrgb(first) if isinstance(first,str) else first
+    b = ImageColor.getrgb(second) if isinstance(second,str) else second
     return tuple(round(x+(y-x)*amount) for x,y in zip(a,b))
+
+
+def _curved_outline(path):
+    sections = path[1:-1].strip().split("C")
+    start_x, start_y = map(int, sections[0].split())
+    points = [(start_x, start_y + 145)]
+    for segment in sections[1:]:
+        ax, ay, bx, by, end_x, end_y = map(int, segment.split())
+        for i in range(1, 17):
+            t = i / 16
+            u = 1 - t
+            points.append((u**3*start_x + 3*u*u*t*ax + 3*u*t*t*bx+t**3*end_x,
+                           145 + u**3*start_y+3*u*u*t*ay+3*u*t*t*by+t**3*end_y))
+        start_x, start_y = end_x, end_y
+    return points
+
+
+def _branches(image, draw, colors):
+    for zone, shape in BRANCHES.items():
+        outline = _curved_outline(shape)
+        mask = Image.new("L", (SIZE, SIZE))
+        ImageDraw.Draw(mask).polygon(outline, fill=255)
+        pigment = Image.new("RGB", (SIZE, SIZE))
+        strokes = ImageDraw.Draw(pigment)
+        color = COLORS[colors[zone]]
+        for x in range(SIZE):
+            glow = max(0, 1 - abs(x - 365)/650)
+            shade = min(.42,max(0,(x-325)/1120))
+            c = _mix(_mix(color,"#80D83C",.29*glow),"#07583C",shade)
+            strokes.line((x,0,x,SIZE),fill=c)
+        image.paste(pigment, (0,0), mask)
+        draw.line(outline + outline[:1], fill="#8ED4BD", width=2, joint="curve")
 
 
 def _star(x, y, radius):
@@ -129,15 +167,7 @@ def render_tree(tree, *, owner_name=None, owner_avatar=None):
     d.ellipse((134,770,826,855),fill="#69D5F5")
     d.ellipse((250,785,710,835),fill="#B5F2FF")
     d.rounded_rectangle((441,735,519,830),radius=9,fill="#784838",outline="#bf8b61",width=3)
-    # Work bottom-up so painted tiers overlap like real branches.
-    for top, bottom, half, zone in ((436,790,365,"base"),(301,635,262,"meio"),(188,477,162,"topo")):
-        color = COLORS[tree["colors"][zone]]
-        mid_y = bottom-26
-        d.polygon([(480,top),(480-half,mid_y),(480-half*.75,bottom),
-                   (480+half*.75,bottom),(480+half,mid_y)],fill=color,outline="#B5F2FF",width=2)
-        d.polygon([(480,top+7),(480+half-12,mid_y-3),(480,bottom-16)],fill=_mix(color,"#07583C",.25))
-        d.polygon([(480,top+8),(480-half+12,mid_y-2),(480,bottom-18)],
-                  fill=_mix(color,"#80D83C",.23))
+    _branches(image,d,tree["colors"])
     height = tree["height"]
     for item in sorted(tree["placements"], key=lambda p:(p["row"],p["col"])):
         row, col = item["row"], item["col"]

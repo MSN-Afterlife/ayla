@@ -20,6 +20,25 @@ MIGRATION = (
        ON seasonal_decoration(event,member,sku)""",
 )
 GLOBAL = "global"
+# Existing branch coordinates never move. These stable rows share the same
+# inventory, atomic revision, and ownership as branches. The layout uses
+# the same coordinates on the site and Discord snapshots.
+SCENE = (
+    (102, "sky", "No ar",
+     ((154,181),(282,107),(678,107),(806,181)),
+     ((104,237),(188,162),(282,98),(372,48),(588,48),(678,98),(772,162),(856,237))),
+    (103, "crown", "Ponteira", ((480,39),), ((480,39),)),
+    (101, "garland", "Festões", ((480,375),(480,540)), ((480,254),(480,397),(480,540))),
+    (100, "ground", "Pé da árvore", tuple((x,676) for x in range(288,673,96)),
+     tuple((x,676) for x in range(144,817,84))),
+)
+GARLAND_WIDTH = {254:110, 375:180, 397:194, 540:272}
+
+
+def scene_areas(owner):
+    return [{"row": row, "id": area, "label": label, "points": global_ if owner == GLOBAL else own}
+            for row, area, label, own, global_ in SCENE]
+
 
 
 class SeasonalTrees:
@@ -42,8 +61,12 @@ class SeasonalTrees:
     @classmethod
     def location(cls, owner, row, col):
         height = 30 if owner == GLOBAL else 12
-        if type(row) is not int or type(col) is not int or not 0 <= row < height or not 0 <= col < cls.width(owner, row):
-            raise SeasonalError("invalid_tree_position")
+        if type(row) is int and type(col) is int:
+            if 0 <= row < height and 0 <= col < cls.width(owner, row):
+                return
+            if any(row == area["row"] and 0 <= col < len(area["points"]) for area in scene_areas(owner)):
+                return
+        raise SeasonalError("invalid_tree_position")
 
     def _snapshot(self, c, event, owner, viewer, state):
         tree = c.execute("SELECT * FROM seasonal_tree WHERE event=? AND owner=?", (event, owner)).fetchone()
@@ -52,13 +75,21 @@ class SeasonalTrees:
             FROM seasonal_decoration d JOIN seasonal_catalog k ON k.event=d.event AND k.sku=d.sku
             WHERE d.event=? AND d.owner=? ORDER BY d.row,d.col""", (event, owner),
         )
+        height = 30 if owner == GLOBAL else 12
+        areas = scene_areas(owner)
+        branch_items, scene_items = [], []
+        for r in placements:
+            item = {"row": r["row"], "col": r["col"], "sku": r["sku"], "name": r["name"],
+                    "glyph": r["glyph"], "mine": r["member"] == viewer}
+            (branch_items if r["row"] < height else scene_items).append(item)
         return {
             "scope": "global" if owner == GLOBAL else "personal",
             "state": state, "revision": tree["version"] if tree else 0,
-            "height": 30 if owner == GLOBAL else 12,
+            "height": height,
             "colors": {zone: tree[zone] if tree else "esmeralda" for zone in ZONES},
-            "placements": [{"row": r["row"], "col": r["col"], "sku": r["sku"], "name": r["name"],
-                            "glyph": r["glyph"], "mine": r["member"] == viewer} for r in placements],
+            "placements": branch_items,
+            "areas": areas,
+            "scene": scene_items,
         }
 
     def read(self, event, viewer, owner, now=None):

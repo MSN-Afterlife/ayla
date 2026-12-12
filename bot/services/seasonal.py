@@ -21,8 +21,9 @@ class SeasonalError(Exception):
         super().__init__(code)
 
 class SeasonalStore:
-    def __init__(self, path: Path | str):
+    def __init__(self, path: Path | str, *, managed_shop=False):
         self.path = Path(path)
+        self.managed_shop = managed_shop
 
     @contextmanager
     def transaction(self, *, write=True):
@@ -69,6 +70,8 @@ class SeasonalStore:
                     PRIMARY KEY(event,member,source,request))""",
             ):
                 c.execute(statement)
+            from .seasonal_catalog import initialize
+            initialize(c)
 
     def seed(self, event, start, end, catalog, *, state="draft"):
         if date.fromisoformat(start) > date.fromisoformat(end):
@@ -168,6 +171,14 @@ class SeasonalStore:
     def shop(self, event, now=None):
         with self.transaction(write=False) as c:
             state = self._event(c, event, self._local_date(now))
+            if self.managed_shop:
+                return {"state":state, "items":[dict(r) | {"areas":r["areas"].split(",")} for r in c.execute("""
+                    SELECT k.sku,k.name,k.glyph,k.rarity,k.price,k.stock,i.description,i.areas,i.image
+                    FROM seasonal_shop_import i JOIN seasonal_catalog k USING(event,sku)
+                    WHERE i.event=? AND i.published=1 ORDER BY k.price,k.sku""",(event,))],
+                    "tradeItems":[dict(r) for r in c.execute("""SELECT k.sku,k.name,k.glyph
+                    FROM seasonal_catalog k LEFT JOIN seasonal_shop_import i USING(event,sku)
+                    WHERE k.event=? AND (i.sku IS NULL OR i.ever_published=1) ORDER BY k.name,k.sku""",(event,))]}
             return {"state": state, "items": [dict(r) for r in c.execute(
                 "SELECT sku,name,glyph,rarity,price,stock FROM seasonal_catalog WHERE event=? ORDER BY price,sku",
                 (event,),
@@ -188,7 +199,7 @@ class SeasonalStore:
             if old is not None:
                 return {**old, "already_claimed": True}
             options = list(c.execute(
-                "SELECT sku,name,glyph,rarity FROM seasonal_catalog WHERE event=? ORDER BY sku", (event,)
+                "SELECT k.sku,k.name,k.glyph,k.rarity FROM seasonal_catalog k LEFT JOIN seasonal_shop_import i USING(event,sku) WHERE k.event=? AND i.sku IS NULL ORDER BY k.sku", (event,)
             ))
             if not options:
                 raise SeasonalError("catalog_empty")
@@ -230,6 +241,8 @@ class SeasonalStore:
                 if old["item"]["sku"] != sku:
                     raise SeasonalError("request_conflict")
                 return {**old, "already_purchased": True}
+            if self.managed_shop and not c.execute("SELECT 1 FROM seasonal_shop_import WHERE event=? AND sku=? AND published=1",(event,sku)).fetchone():
+                raise SeasonalError("item_not_found")
             row = c.execute(
                 "SELECT sku,name,glyph,rarity,price,stock FROM seasonal_catalog WHERE event=? AND sku=?",
                 (event, sku),

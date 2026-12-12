@@ -52,12 +52,17 @@ class SeasonalAdmin:
             s["purchases"] = c.execute("SELECT COUNT(*) FROM seasonal_ledger WHERE event=? AND source='purchase'", (event,)).fetchone()[0]
             s["decorations"] = c.execute("SELECT COUNT(*) FROM seasonal_decoration WHERE event=?", (event,)).fetchone()[0]
             s["catalog"] = [dict(row) for row in c.execute(
-                "SELECT sku,name,rarity,glyph,price,stock FROM seasonal_catalog WHERE event=? ORDER BY price,sku", (event,))]
+                "SELECT sku,name,rarity,glyph,price,stock FROM seasonal_catalog k WHERE event=? AND NOT EXISTS (SELECT 1 FROM seasonal_shop_import i WHERE i.event=k.event AND i.sku=k.sku) ORDER BY price,sku", (event,))]
             s["dailyRules"] = self.store._daily_rules(c,event)
             s["audit"] = [{**dict(row), "body":json.loads(row["body"])} for row in c.execute(
                 """SELECT revision,actor,operation,body,recorded FROM seasonal_admin_audit
                    WHERE event=? ORDER BY revision DESC LIMIT 15""", (event,))]
             return s
+
+    def decoration_overview(self,event,now=None):
+        from .seasonal_catalog import overview
+        with self.store.transaction(write=False) as c:
+            return self._state(c,event,self.store._local_date(now)) | overview(c,event)
 
     @staticmethod
     def _date(value):
@@ -77,7 +82,12 @@ class SeasonalAdmin:
             if revision!=previous["revision"]:
                 raise SeasonalError("settings_changed")
             frozen=previous["state"] in ("settlement","archived")
-            if operation=="calendar":
+            if operation in ("decoration-save","decoration-publish","tree-area"):
+                if frozen:
+                    raise SeasonalError("event_locked")
+                from .seasonal_catalog import apply
+                change=apply(c,event,operation,data)
+            elif operation=="calendar":
                 start,end=self._date(data.get("start")),self._date(data.get("end"))
                 if start>end or (end-start).days>100:
                     raise SeasonalError("invalid_date_range")
@@ -113,6 +123,8 @@ class SeasonalAdmin:
                     WHERE event=? AND sku=?""", (event,sku)).fetchone()
                 if row is None:
                     raise SeasonalError("item_not_found")
+                if c.execute("SELECT 1 FROM seasonal_shop_import WHERE event=? AND sku=?",(event,sku)).fetchone():
+                    raise SeasonalError("use_decoration_editor")
                 old = dict(row)
                 new_item = dict(old)
                 for field in fields:

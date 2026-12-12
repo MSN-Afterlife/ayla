@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest import TestCase
 
 from bot.services.christmas import CHRISTMAS,setup_christmas_store
+from bot.services.seasonal_admin import SeasonalAdmin
 from bot.services.seasonal import SeasonalError
 from bot.services.seasonal_gift_schedule import SeasonalGiftSchedule
 from bot.services.seasonal_social import SeasonalSocial
@@ -23,18 +24,24 @@ class ScheduledGiftTests(TestCase):
         self.addCleanup(temp.cleanup)
         self.store=setup_christmas_store(SimpleNamespace(seasonal_database_path=Path(temp.name)/"season.sqlite3",
                                                          christmas_start="2026-12-15",christmas_end="2027-01-06"))
+        admin=SeasonalAdmin(self.store)
+        admin.apply(CHRISTMAS,"123456789012345678","decoration-save",0,
+                    {"sku":"floco-teste","name":"Floco de teste","rarity":"comum","glyph":"❄️",
+                     "price":30,"stock":None,"areas":["branch"]},DAY)
+        admin.apply(CHRISTMAS,"123456789012345678","decoration-publish",1,
+                    {"sku":"floco-teste","published":True},DAY)
         self.gifts=SeasonalGiftSchedule(self.store)
         self.social=SeasonalSocial(self.store)
         self.store.daily(CHRISTMAS,SENDER,DAY)
-        self.store.buy(CHRISTMAS,SENDER,"neve","test-buy-snowflake",DAY)
+        self.store.buy(CHRISTMAS,SENDER,"floco-teste","test-buy-snowflake",DAY)
         with self.store.transaction() as c:
-            c.execute("UPDATE seasonal_inventory SET quantity=1 WHERE event=? AND member=? AND sku='neve'",(CHRISTMAS,SENDER))
+            c.execute("UPDATE seasonal_inventory SET quantity=1 WHERE event=? AND member=? AND sku='floco-teste'",(CHRISTMAS,SENDER))
 
     def reserve(self,req="item-book-01",target=RECIPIENT,day="2026-12-21"):
-        return self.gifts.reserve(CHRISTMAS,SENDER,target,"neve",req,day,True,DAY)
+        return self.gifts.reserve(CHRISTMAS,SENDER,target,"floco-teste",req,day,True,DAY)
 
     def qty(self,member):
-        return next((r["quantity"] for r in self.store.profile(CHRISTMAS,member,DAY)["inventory"] if r["sku"]=="neve"),0)
+        return next((r["quantity"] for r in self.store.profile(CHRISTMAS,member,DAY)["inventory"] if r["sku"]=="floco-teste"),0)
 
     def test_escrow_replay_and_one_atomic_private_delivery(self):
         self.assertEqual(self.reserve()["state"],"scheduled")
@@ -54,7 +61,7 @@ class ScheduledGiftTests(TestCase):
         self.assertEqual(len(delivered),1)
         self.assertIsNone(delivered[0]["sender"])
         with self.assertRaisesRegex(SeasonalError,"request_conflict"):
-            self.social.gift(CHRISTMAS,SENDER,RECIPIENT,"neve","item-book-01",True,DUE)
+            self.social.gift(CHRISTMAS,SENDER,RECIPIENT,"floco-teste","item-book-01",True,DUE)
 
     def test_transient_discord_failure_keeps_reserved_item_until_retry(self):
         import asyncio
@@ -86,14 +93,14 @@ class ScheduledGiftTests(TestCase):
 
     def test_existing_and_reserved_gifts_share_daily_cap(self):
         with self.store.transaction() as c:
-            c.execute("UPDATE seasonal_inventory SET quantity=8 WHERE member=? AND sku='neve'",(SENDER,))
+            c.execute("UPDATE seasonal_inventory SET quantity=8 WHERE member=? AND sku='floco-teste'",(SENDER,))
         for i in range(4):
-            self.social.gift(CHRISTMAS,SENDER,RECIPIENT,"neve",f"same-day-{i}",True,DAY)
+            self.social.gift(CHRISTMAS,SENDER,RECIPIENT,"floco-teste",f"same-day-{i}",True,DAY)
         self.reserve()
         with self.assertRaisesRegex(SeasonalError,"gift_daily_limit"):
             self.reserve("item-book-02")
         with self.assertRaisesRegex(SeasonalError,"gift_daily_limit"):
-            self.social.gift(CHRISTMAS,SENDER,RECIPIENT,"neve","item-direct",True,DAY)
+            self.social.gift(CHRISTMAS,SENDER,RECIPIENT,"floco-teste","item-direct",True,DAY)
         self.assertEqual(self.qty(SENDER),3)
 
     def test_early_closed_refund_and_invalid_dates(self):

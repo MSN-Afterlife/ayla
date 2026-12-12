@@ -74,6 +74,8 @@ class SeasonalTrees:
         raise SeasonalError("invalid_tree_position")
 
     def _snapshot(self, c, event, owner, viewer, state):
+        from .seasonal_catalog import AREAS, area_enabled
+        settings = {area:area_enabled(c,event,owner,area) for area in AREAS}
         tree = c.execute("SELECT * FROM seasonal_tree WHERE event=? AND owner=?", (event, owner)).fetchone()
         placements = c.execute(
             """SELECT d.row, d.col, d.sku, d.member, k.name, k.glyph
@@ -84,6 +86,9 @@ class SeasonalTrees:
         areas = scene_areas(owner)
         title = None if owner == GLOBAL else c.execute(
             "SELECT name FROM seasonal_tree_name WHERE event=? AND owner=?", (event,owner)).fetchone()
+        assets={r["sku"]:r["image"] for r in c.execute("""SELECT sku,image FROM seasonal_shop_import
+                 WHERE event=? AND image IS NOT NULL AND sku IN
+                 (SELECT sku FROM seasonal_decoration WHERE event=? AND owner=?)""",(event,event,owner))}
         branch_items, scene_items = [], []
         for r in placements:
             item = {"row": r["row"], "col": r["col"], "sku": r["sku"], "name": r["name"],
@@ -96,6 +101,8 @@ class SeasonalTrees:
             "name": title["name"] if title else None,
             "colors": {zone: tree[zone] if tree else "esmeralda" for zone in ZONES},
             "placements": branch_items,
+            "areaSettings": settings,
+            "assets": assets,
             "areas": areas,
             "scene": scene_items,
         }
@@ -147,6 +154,13 @@ class SeasonalTrees:
                 if changed != 1:
                     raise SeasonalError("decoration_not_owned")
             else:
+                from .seasonal_catalog import ROW_AREAS, area_enabled
+                area=ROW_AREAS.get(row,"branch")
+                if not area_enabled(c,event,owner,area):
+                    raise SeasonalError("tree_area_disabled")
+                rule=c.execute("SELECT areas FROM seasonal_shop_import WHERE event=? AND sku=?",(event,sku)).fetchone()
+                if rule and area not in rule[0].split(","):
+                    raise SeasonalError("ornament_wrong_area")
                 if c.execute("SELECT 1 FROM seasonal_decoration WHERE event=? AND owner=? AND row=? AND col=?",
                              (event, owner, row, col)).fetchone():
                     raise SeasonalError("slot_occupied")

@@ -38,7 +38,7 @@ CATALOG = (
 )
 
 def setup_christmas_store(settings):
-    store = SeasonalStore(settings.seasonal_database_path)
+    store = SeasonalStore(settings.seasonal_database_path, managed_shop=True)
     store.initialize()
     SeasonalTrees(store).initialize()
     SeasonalSocial(store).initialize()

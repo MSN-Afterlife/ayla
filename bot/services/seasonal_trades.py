@@ -90,7 +90,7 @@ class SeasonalTrades:
                 return self._display(c,prior,clock,phase)
             if not self._available(c,event,sender,offered):
                 raise SeasonalError("trade_item_unavailable")
-            if not c.execute("SELECT 1 FROM seasonal_catalog WHERE event=? AND sku=?",(event,requested)).fetchone():
+            if not c.execute("SELECT 1 FROM seasonal_catalog k LEFT JOIN seasonal_shop_import i USING(event,sku) WHERE k.event=? AND k.sku=? AND (i.sku IS NULL OR i.ever_published=1)",(event,requested)).fetchone():
                 raise SeasonalError("item_not_found")
             if c.execute("""SELECT COUNT(*) FROM seasonal_item_offer
                     WHERE event=? AND sender=? AND day=?""",(event,sender,day)).fetchone()[0]>=self.MAX_PER_DAY:

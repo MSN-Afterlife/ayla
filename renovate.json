@@ -1,0 +1,23 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:recommended"
+  ],
+  "baseBranchPatterns": [
+    "develop"
+  ],
+  "enabledManagers": [
+    "pip_requirements",
+    "dockerfile",
+    "docker-compose"
+  ],
+  "automerge": false,
+  "platformAutomerge": false,
+  "dependencyDashboard": { "enabled": true },
+  "dependencyDashboardApproval": true,
+  "prConcurrentLimit": 3,
+  "prHourlyLimit": 1,
+  "vulnerabilityAlerts": {
+    "enabled": false
+  }
+}

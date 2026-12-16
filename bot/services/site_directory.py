@@ -20,6 +20,25 @@ _MAX_CHANNELS = 12
 _MAX_AGE_S = 86400
 _REFRESH_S = 300
 _RENEW_BEFORE_S = 900
+_MAX_DESCRIPTION = 220
+_PRIVATE_REFERENCES = re.compile(r"<(?:[#@][!&]?)\d+>|(?:https?://|discord\.gg/|discord(?:app)?\.com/)\S+", re.IGNORECASE)
+_PUBLIC_DESCRIPTION = {
+    "welcome": "Boas-vindas ao MSN Afterlife.",
+    "avisos": "Comunicados e novidades da comunidade.",
+    "bate-papo": "O chat geral da comunidade.",
+    "cmd": "Canal para usar comandos da Ayla e de outros bots.",
+    "mídias": "Espaço para compartilhar imagens, vídeos e outras mídias.",
+    "artes": "Espaço para compartilhar artes e criações.",
+}
+
+
+def _public_description(channel: discord.TextChannel) -> str | None:
+    # Called only after the channel passes the website's publish and visibility checks.
+    topic = _PRIVATE_REFERENCES.sub(" ", channel.topic or "")
+    topic = " ".join("".join(char if char.isprintable() else " " for char in topic).split())
+    if topic:
+        return topic[:_MAX_DESCRIPTION].rstrip()
+    return _PUBLIC_DESCRIPTION.get(channel.name.rsplit("・", 1)[-1].strip().casefold())
 
 
 @dataclass(frozen=True)
@@ -100,7 +119,7 @@ class SiteDirectory:
             url = None
             if record is not None and channel.id in self._valid and record.expires_at > now:
                 url = f"https://discord.gg/{record.code}"
-            channels.append({"id": str(channel.id), "name": channel.name, "description": None, "url": url})
+            channels.append({"id": str(channel.id), "name": channel.name, "description": _public_description(channel), "url": url})
         entry = next(
             ({"id": channel["id"], "name": channel["name"], "url": channel["url"]}
              for channel in channels if channel["id"] == str(self.entry_id)),

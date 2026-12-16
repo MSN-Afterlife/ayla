@@ -12,6 +12,8 @@ from discord.ext import commands
 from discord.utils import utcnow
 
 from bot.commands.basic import setup_basic_commands
+from bot.commands.profile import setup_profile_commands
+from bot.commands.discord_directory import setup_discord_directory_commands
 from bot.commands.clickup import setup_clickup_commands
 from bot.commands.announcements import setup_announcement_commands
 from bot.commands.authdev import setup_authdev_commands
@@ -216,6 +218,8 @@ def create_bot(settings: Settings) -> commands.Bot:
         print(f"Bot conectado como {bot.user}")
 
     setup_basic_commands(bot)
+    setup_profile_commands(bot)
+    setup_discord_directory_commands(bot)
     if bot._seasonal is not None:
         setup_christmas_commands(bot, bot._seasonal)
     setup_presence_commands(bot, settings)

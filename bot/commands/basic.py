@@ -7,6 +7,7 @@ from datetime import datetime
 from time import perf_counter
 
 import discord
+from discord import app_commands
 from discord.ext import commands
 from discord.utils import format_dt
 from discord.utils import utcnow
@@ -55,6 +56,36 @@ def setup_basic_commands(bot: commands.Bot) -> None:
             return
 
         await _send(ctx, f"O resultado de {a} {result.symbol} {b} e {result.value}")
+
+    @bot.tree.command(name="servericon", description="Mostra o ícone deste servidor.")
+    @app_commands.guild_only()
+    async def servericon(interaction: discord.Interaction) -> None:
+        guild = interaction.guild
+        if guild is None:
+            await interaction.response.send_message(
+                "Este comando só funciona dentro de um servidor.", ephemeral=True,
+            )
+            return
+
+        icon = guild.icon
+        if icon is None:
+            await interaction.response.send_message(
+                "Este servidor não tem ícone configurado.", ephemeral=True,
+            )
+            return
+
+        icon_url = icon.with_size(4096).url
+        embed = discord.Embed(
+            title=f"Ícone de {guild.name}",
+            url=icon_url,
+            color=0x3498DB,
+        )
+        embed.set_image(url=icon_url)
+        view = discord.ui.View()
+        view.add_item(discord.ui.Button(label="Abrir no navegador", url=icon_url))
+        await interaction.response.send_message(
+            embed=embed, view=view, allowed_mentions=discord.AllowedMentions.none(),
+        )
 
     @bot.command(name="statusgeral", aliases=["lynstatus", "aylastatus", "botstatus"])
     @commands.check(staging_prefix_check("administrator"))

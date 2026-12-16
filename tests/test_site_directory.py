@@ -18,6 +18,7 @@ HIDDEN = 1480001000000000003
 def make_channel(guild, identifier, name, *, public=True, nsfw=False, mint=True):
     channel = Mock(spec=discord.TextChannel)
     channel.id, channel.name, channel.guild = identifier, name, guild
+    channel.topic = None
     channel.is_nsfw.return_value = nsfw
     channel.permissions_for.side_effect = lambda role: SimpleNamespace(
         view_channel=public, create_instant_invite=role == guild.me and mint,
@@ -54,9 +55,21 @@ def fixture(tmp_path, *, guild_id=GUILD, channel_ids=f"{CHAT},{RULES},{HIDDEN}")
 @pytest.mark.asyncio
 async def test_directory_uses_live_order_and_approved_public_channels(tmp_path):
     directory, now, guild, chat, rules, hidden, lookup = fixture(tmp_path)
+    rules.topic = "   Confira\n os avisos <#1480001000000000003> https://example.invalid/private   "
+    hidden.topic = "Não publicar"
     initial = directory.payload()
     assert [row["name"] for row in initial["channels"]] == ["regras", "🎄・bate-papo"]
     assert initial["entry"] == {"id": str(CHAT), "name": chat.name, "url": None}
+    assert [row["description"] for row in initial["channels"]] == [
+        "Confira os avisos", "O chat geral da comunidade.",
+    ]
+    chat.topic = "Agora com tópico novo"
+    chat.name = "🎄・bate-papo-renomeado"
+    assert directory.payload()["channels"][-1] == {
+        "id": str(CHAT), "name": chat.name, "description": chat.topic, "url": None,
+    }
+    chat.topic = "a" * 221
+    assert directory.payload()["channels"][-1]["description"] == "a" * 220
     for _ in range(10):
         directory.payload()
     chat.create_invite.assert_not_awaited()

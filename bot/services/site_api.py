@@ -3,7 +3,8 @@ import hmac
 import json
 import mimetypes
 import re
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
+from contextlib import suppress
 from pathlib import Path
 
 import discord
@@ -30,6 +31,7 @@ from bot.services.seasonal_mail import SeasonalMail
 from bot.services.seasonal_secret_santa import SeasonalSecretSanta
 from bot.services.seasonal_missions import SeasonalMissions
 from bot.services.seasonal_trades import SeasonalTrades
+from bot.services.site_directory import SiteDirectory
 
 
 class SiteApiServer:
@@ -47,6 +49,7 @@ class SiteApiServer:
         bot_user_id_provider: Callable[[], int | None] | None = None,
         seasonal: SeasonalStore | None = None,
         seasonal_guild_provider: Callable[[], discord.Guild | None] | None = None,
+        directory_invite_lookup: Callable[[str], Awaitable[discord.Invite]] | None = None,
     ) -> None:
         self._settings = settings
         self._seasonal = seasonal
@@ -65,6 +68,19 @@ class SiteApiServer:
         self._bot_info_provider = bot_info_provider
         self._guild_provider = guild_provider
         self._bot_user_id_provider = bot_user_id_provider
+        self._directory = (
+            SiteDirectory(
+                guild_id=settings.site_directory_guild_id,
+                channels=settings.site_directory_channel_ids,
+                entry=settings.site_directory_entry_id,
+                path=Path(settings.site_directory_invites_path),
+                guild_provider=guild_provider,
+                fetch_invite=directory_invite_lookup,
+            )
+            if guild_provider and directory_invite_lookup and settings.site_api_key
+            else None
+        )
+        self._directory_task: asyncio.Task[None] | None = None
 
     async def start(self) -> None:
         if self._runner:
@@ -73,6 +89,7 @@ class SiteApiServer:
         app = web.Application(middlewares=[_cors_middleware(self._settings.site_api_cors_origin)])
         app.router.add_get("/health", self._health)
         app.router.add_get("/api/site", self._site_info)
+        app.router.add_get("/api/site/directory", self._site_directory)
         # These routes are consumed by the UNO Monsters admin page.  Keep the
         # admin aliases here because the public site proxies /api/* to the bot.
         app.router.add_get("/api/uno/monsters", self._monsters)
@@ -109,9 +126,16 @@ class SiteApiServer:
         await self._runner.setup()
         self._site = web.TCPSite(self._runner, self._settings.site_api_host, self._settings.site_api_port)
         await self._site.start()
+        if self._directory and self._directory.enabled:
+            self._directory_task = asyncio.create_task(self._directory.run(self._readiness_check))
         print(f"API do site ativa em {self._settings.site_api_host}:{self._settings.site_api_port}")
 
     async def stop(self) -> None:
+        if self._directory_task:
+            self._directory_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await self._directory_task
+            self._directory_task = None
         if self._runner:
             await self._runner.cleanup()
             self._runner = None
@@ -154,6 +178,28 @@ class SiteApiServer:
                 "avatarUrl": info.get("botAvatarUrl"),
             }
         return web.json_response(payload)
+
+    async def _site_directory(self, request: web.Request) -> web.Response:
+        no_store = {"Cache-Control": "no-store"}
+        expected = self._settings.site_api_key
+        scheme, separator, token = request.headers.get("Authorization", "").partition(" ")
+        if not expected or not separator or scheme.lower() != "bearer" or not hmac.compare_digest(
+            token.strip().encode("utf-8"), expected.encode("utf-8"),
+        ):
+            return web.json_response(
+                {"ok": False, "error": "not_authorized"},
+                status=401,
+                headers={**no_store, "WWW-Authenticate": "Bearer"},
+            )
+        # A GET cannot read caller-chosen channels, create invites, or call Discord.
+        payload = self._directory.payload() if (
+            self._directory and self._directory.enabled and self._readiness_check()
+        ) else None
+        if payload is None:
+            return web.json_response(
+                {"ok": False, "error": "directory_unavailable"}, status=503, headers=no_store,
+            )
+        return web.json_response(payload, headers=no_store)
 
     async def _monsters(self, request: web.Request) -> web.Response:
         """Return the canonical UNO Caos monster catalog as JSON.

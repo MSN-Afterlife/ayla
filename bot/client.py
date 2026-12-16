@@ -78,6 +78,7 @@ class AylaBot(commands.Bot):
             seasonal=self._seasonal,
             seasonal_guild_provider=self._seasonal_guild,
             guild_provider=self._select_primary_guild,
+            directory_invite_lookup=self.fetch_invite,
             bot_user_id_provider=lambda: self.user.id if self.user else None,
         ) if settings.site_api_enabled else None
 

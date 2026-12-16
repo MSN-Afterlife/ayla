@@ -31,6 +31,19 @@ class ClientCommandRegistrationTests(unittest.TestCase):
         self.assertIsNotNone(two.get_command("deathbattle"))
         self.assertIsNot(one.get_command("deathbattle"), two.get_command("deathbattle"))
 
+    def test_discord_directory_and_profile_slash_commands_are_registered(self):
+        with tempfile.TemporaryDirectory() as directory:
+            bot = create_bot(self._settings(directory))
+
+        for name in (
+            "servericon", "useravatar", "userinfo", "userbanner",
+            "serverinfo", "serverbanner", "roleinfo", "channelinfo",
+        ):
+            with self.subTest(name=name):
+                command = bot.tree.get_command(name)
+                self.assertIsNotNone(command)
+                self.assertTrue(command.guild_only)
+
     def test_statusayla_prefix_and_slash_group_are_registered(self):
         with tempfile.TemporaryDirectory() as directory:
             bot = create_bot(self._settings(directory))

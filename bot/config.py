@@ -61,6 +61,10 @@ class Settings:
     site_api_port: int = 8090
     site_api_cors_origin: str = "*"
     site_api_key: str | None = None
+    site_directory_guild_id: str | None = None
+    site_directory_channel_ids: str | None = None
+    site_directory_entry_id: str | None = None
+    site_directory_invites_path: str = "data/site_directory_invites.json"
     site_admin_api_key: str | None = None
     primary_guild_id: int | None = None
     ayla_minecraft_internal_token: str | None = None
@@ -171,6 +175,10 @@ def load_settings() -> Settings:
         site_api_port=int(os.getenv("SITE_API_PORT", os.getenv("PORT", "8090"))),
         site_api_cors_origin=os.getenv("SITE_API_CORS_ORIGIN", "*"),
         site_api_key=os.getenv("SITE_API_KEY"),
+        site_directory_guild_id=os.getenv("SITE_DIRECTORY_GUILD_ID"),
+        site_directory_channel_ids=os.getenv("SITE_DIRECTORY_CHANNEL_IDS"),
+        site_directory_entry_id=os.getenv("SITE_DIRECTORY_ENTRY_ID"),
+        site_directory_invites_path=os.getenv("SITE_DIRECTORY_INVITES_PATH", "data/site_directory_invites.json"),
         site_admin_api_key=os.getenv("SITE_ADMIN_API_KEY"),
         primary_guild_id=_load_optional_int("PRIMARY_GUILD_ID", "DISCORD_GUILD_ID"),
         ayla_minecraft_internal_token=os.getenv("AYLA_MINECRAFT_INTERNAL_TOKEN"),

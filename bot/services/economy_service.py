@@ -29,25 +29,46 @@ class DailyClaim:
 
 
 class EconomyService:
-    def __init__(self, settings: Settings, write_gate: EconomyWriteGate | None = None) -> None:
+    def __init__(
+        self, settings: Settings, write_gate: EconomyWriteGate | None = None,
+        *, guild_id: int | None = None,
+    ) -> None:
+        if guild_id is not None and (type(guild_id) is not int or not 0 < guild_id < 2**64):
+            raise ValueError("guild_id must be a positive Discord snowflake")
+        # Use text for unsigned Discord snowflakes (SQLite INTEGER is signed).
+        self._scope = (str(guild_id),) if guild_id is not None else ()
+        self._profiles = "guild_economy_profiles" if self._scope else "economy_profiles"
+        self._settings_table = "guild_economy_settings" if self._scope else "economy_settings"
+        self._scope_where = "guild_id = ? AND " if self._scope else ""
+        self._scope_column = "guild_id, " if self._scope else ""
+        self._scope_value = "?, " if self._scope else ""
         self._database_path = Path(settings.levels_database_path)
         self._database_path.parent.mkdir(parents=True, exist_ok=True)
         self._write_gate = write_gate or EconomyWriteGate.bootstrap_open(settings.economy_write_gate_state_path)
         self._initialize()
 
+    @classmethod
+    def for_guild(
+        cls, settings: Settings, guild_id: int, *, write_gate: EconomyWriteGate | None = None,
+    ) -> "EconomyService":
+        """Open an explicitly selected guild's economy without falling back to legacy."""
+        if type(guild_id) is not int or not 0 < guild_id < 2**64:
+            raise ValueError("guild_id must be a positive Discord snowflake")
+        return cls(settings, write_gate=write_gate, guild_id=guild_id)
+
     def get_profile(self, user_id: int) -> EconomyProfile:
         with closing(self._connect()) as connection:
             row = connection.execute(
-                "SELECT user_id, balance, daily_streak, last_daily_at FROM economy_profiles WHERE user_id = ?",
-                (user_id,),
+                f"SELECT user_id, balance, daily_streak, last_daily_at FROM {self._profiles} "
+                f"WHERE {self._scope_where}user_id = ?", (*self._scope, user_id),
             ).fetchone()
             if not row:
                 with self._write_gate.write():
                     self._ensure_profile(connection, user_id)
                 connection.commit()
                 row = connection.execute(
-                    "SELECT user_id, balance, daily_streak, last_daily_at FROM economy_profiles WHERE user_id = ?",
-                    (user_id,),
+                    f"SELECT user_id, balance, daily_streak, last_daily_at FROM {self._profiles} "
+                    f"WHERE {self._scope_where}user_id = ?", (*self._scope, user_id),
                 ).fetchone()
 
         return EconomyProfile(
@@ -62,7 +83,17 @@ class EconomyService:
         today = _local_date(now)
         with self._write_gate.write():
             with closing(self._connect()) as connection:
-                profile = self.get_profile(user_id)
+                if self._scope:
+                    # Read the cooldown under the same transaction as the credit.
+                    connection.execute("BEGIN IMMEDIATE")
+                    self._ensure_profile(connection, user_id)
+                    row = connection.execute(
+                        f"SELECT balance, daily_streak, last_daily_at FROM {self._profiles} "
+                        f"WHERE {self._scope_where}user_id = ?", (*self._scope, user_id),
+                    ).fetchone()
+                    profile = EconomyProfile(user_id, row["balance"], row["daily_streak"], row["last_daily_at"])
+                else:
+                    profile = self.get_profile(user_id)
                 same_day = profile.last_daily_at is not None and _local_date(profile.last_daily_at) == today
                 if same_day and not bypass_cooldown:
                     # O daily continua bloqueado, mas o site precisa conseguir exibir
@@ -82,12 +113,12 @@ class EconomyService:
                 bonus = min(streak * 100, 1000)
                 amount = DAILY_AMOUNT + bonus
                 connection.execute(
-                    """
-                    UPDATE economy_profiles
+                    f"""
+                    UPDATE {self._profiles}
                     SET balance = balance + ?, daily_streak = ?, last_daily_at = ?, updated_at = ?
-                    WHERE user_id = ?
+                    WHERE {self._scope_where}user_id = ?
                     """,
-                    (amount, streak, now, now, user_id),
+                    (amount, streak, now, now, *self._scope, user_id),
                 )
                 connection.commit()
 
@@ -104,12 +135,12 @@ class EconomyService:
             with closing(self._connect()) as connection:
                 self._ensure_profile(connection, sender_id)
                 self._ensure_profile(connection, receiver_id)
-                sender = connection.execute("SELECT balance FROM economy_profiles WHERE user_id = ?", (sender_id,)).fetchone()
+                sender = connection.execute(f"SELECT balance FROM {self._profiles} WHERE {self._scope_where}user_id = ?", (*self._scope, sender_id)).fetchone()
                 if int(sender["balance"]) < amount:
                     raise ValueError("Saldo insuficiente.")
 
-                connection.execute("UPDATE economy_profiles SET balance = balance - ?, updated_at = ? WHERE user_id = ?", (amount, now, sender_id))
-                connection.execute("UPDATE economy_profiles SET balance = balance + ?, updated_at = ? WHERE user_id = ?", (amount, now, receiver_id))
+                connection.execute(f"UPDATE {self._profiles} SET balance = balance - ?, updated_at = ? WHERE {self._scope_where}user_id = ?", (amount, now, *self._scope, sender_id))
+                connection.execute(f"UPDATE {self._profiles} SET balance = balance + ?, updated_at = ? WHERE {self._scope_where}user_id = ?", (amount, now, *self._scope, receiver_id))
                 connection.commit()
 
         return self.get_profile(sender_id), self.get_profile(receiver_id)
@@ -119,13 +150,13 @@ class EconomyService:
         with self._write_gate.write():
             with closing(self._connect()) as connection:
                 self._ensure_profile(connection, user_id)
-                row = connection.execute("SELECT balance FROM economy_profiles WHERE user_id = ?", (user_id,)).fetchone()
+                row = connection.execute(f"SELECT balance FROM {self._profiles} WHERE {self._scope_where}user_id = ?", (*self._scope, user_id)).fetchone()
                 new_balance = int(row["balance"]) + amount
                 if new_balance < 0:
                     raise ValueError("Saldo insuficiente.")
                 connection.execute(
-                "UPDATE economy_profiles SET balance = ?, updated_at = ? WHERE user_id = ?",
-                    (new_balance, now, user_id),
+                f"UPDATE {self._profiles} SET balance = ?, updated_at = ? WHERE {self._scope_where}user_id = ?",
+                    (new_balance, now, *self._scope, user_id),
                 )
                 connection.commit()
         return self.get_profile(user_id)
@@ -135,25 +166,46 @@ class EconomyService:
 
     def get_setting(self, key: str, default: str | None = None) -> str | None:
         with closing(self._connect()) as connection:
-            row = connection.execute("SELECT value FROM economy_settings WHERE key = ?", (key,)).fetchone()
+            row = connection.execute(f"SELECT value FROM {self._settings_table} WHERE {self._scope_where}key = ?", (*self._scope, key)).fetchone()
         return row["value"] if row else default
 
     def set_setting(self, key: str, value: str) -> None:
         now = int(time.time())
         with closing(self._connect()) as connection:
             connection.execute(
-                """
-                INSERT INTO economy_settings (key, value, updated_at)
-                VALUES (?, ?, ?)
-                ON CONFLICT(key) DO UPDATE SET
+                f"""
+                INSERT INTO {self._settings_table} ({self._scope_column}key, value, updated_at)
+                VALUES ({self._scope_value}?, ?, ?)
+                ON CONFLICT({self._scope_column}key) DO UPDATE SET
                     value = excluded.value,
                     updated_at = excluded.updated_at
                 """,
-                (key, value, now),
+                (*self._scope, key, value, now),
             )
             connection.commit()
 
     def _initialize(self) -> None:
+        if self._scope:
+            with closing(self._connect()) as connection:
+                connection.executescript("""
+                    CREATE TABLE IF NOT EXISTS guild_economy_profiles (
+                        guild_id TEXT NOT NULL,
+                        user_id INTEGER NOT NULL,
+                        balance INTEGER NOT NULL DEFAULT 0,
+                        daily_streak INTEGER NOT NULL DEFAULT 0,
+                        last_daily_at INTEGER,
+                        updated_at INTEGER NOT NULL,
+                        PRIMARY KEY (guild_id, user_id)
+                    );
+                    CREATE TABLE IF NOT EXISTS guild_economy_settings (
+                        guild_id TEXT NOT NULL,
+                        key TEXT NOT NULL,
+                        value TEXT NOT NULL,
+                        updated_at INTEGER NOT NULL,
+                        PRIMARY KEY (guild_id, key)
+                    );
+                """)
+            return
         with closing(self._connect()) as connection:
             connection.execute(
                 """
@@ -185,11 +237,11 @@ class EconomyService:
     def _ensure_profile(self, connection: sqlite3.Connection, user_id: int) -> None:
         now = int(time.time())
         connection.execute(
-            """
-            INSERT OR IGNORE INTO economy_profiles (user_id, balance, daily_streak, updated_at)
-            VALUES (?, 0, 0, ?)
+            f"""
+            INSERT OR IGNORE INTO {self._profiles} ({self._scope_column}user_id, balance, daily_streak, updated_at)
+            VALUES ({self._scope_value}?, 0, 0, ?)
             """,
-            (user_id, now),
+            (*self._scope, user_id, now),
         )
 
 

@@ -180,7 +180,7 @@ def load_settings() -> Settings:
         site_directory_entry_id=os.getenv("SITE_DIRECTORY_ENTRY_ID"),
         site_directory_invites_path=os.getenv("SITE_DIRECTORY_INVITES_PATH", "data/site_directory_invites.json"),
         site_admin_api_key=os.getenv("SITE_ADMIN_API_KEY"),
-        primary_guild_id=_load_optional_int("PRIMARY_GUILD_ID", "DISCORD_GUILD_ID"),
+        primary_guild_id=_load_primary_guild_id(),
         ayla_minecraft_internal_token=os.getenv("AYLA_MINECRAFT_INTERNAL_TOKEN"),
         migration_engine_base_url=os.getenv("MIGRATION_ENGINE_BASE_URL"),
         migration_engine_token=os.getenv("MIGRATION_ENGINE_TOKEN"),
@@ -284,6 +284,17 @@ def _load_bool(name: str, default: bool) -> bool:
     if value is None:
         return default
     return value.strip().lower() in {"1", "true", "yes", "y", "sim", "on"}
+
+
+def _load_primary_guild_id() -> int | None:
+    # A malformed explicit primary ID must not silently select a legacy guild.
+    value = (os.getenv("PRIMARY_GUILD_ID") or "").strip()
+    if not value:
+        value = (os.getenv("DISCORD_GUILD_ID") or "").strip()
+    if not value.isascii() or not value.isdecimal() or len(value) > 20:
+        return None
+    guild_id = int(value)
+    return guild_id if 0 < guild_id < 2**64 else None
 
 
 def _load_optional_int(*names: str) -> int | None:

@@ -92,18 +92,18 @@ class AylaBot(commands.Bot):
         }
 
     def _seasonal_guild(self) -> discord.Guild | None:
-        configured = self._settings.primary_guild_id
-        return self.get_guild(configured) if configured else None
+        return self._select_primary_guild()
 
     def _select_primary_guild(self) -> discord.Guild | None:
-        if self._settings.primary_guild_id:
-            configured = self.get_guild(self._settings.primary_guild_id)
-            if configured is not None:
-                return configured
-        for guild in self.guilds:
-            if "msn afterlife" in guild.name.lower():
-                return guild
-        return self.guilds[0] if self.guilds else None
+        # Primary is the first-party MSN integration, not a restriction on
+        # server-local commands for other installations of the application.
+        configured_id = self._settings.primary_guild_id
+        if not configured_id:
+            return None
+        guild = self.get_guild(configured_id)
+        if guild is None or guild.id != configured_id or guild.unavailable:
+            return None
+        return guild
 
     async def setup_hook(self) -> None:
         if self._site_api:

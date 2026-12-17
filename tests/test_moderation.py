@@ -175,6 +175,7 @@ class ModerationSiteApiTests(unittest.IsolatedAsyncioTestCase):
                 "test-token",
                 site_api_key="daily-key",
                 site_admin_api_key="admin-secret",
+                primary_guild_id=10,
                 moderation_embeds_path=str(self.root / "moderation_embeds.json"),
                 moderation_assets_dir=str(self.root / "moderation_assets"),
                 moderation_database_path=str(self.root / "moderation.sqlite3"),

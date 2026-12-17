@@ -199,7 +199,12 @@ class MinecraftIdentityTests(unittest.TestCase):
 class MinecraftApiTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.directory = tempfile.TemporaryDirectory()
-        self.settings = Settings("token", levels_database_path=str(Path(self.directory.name) / "api.sqlite3"), ayla_minecraft_internal_token="internal-secret")
+        root = Path(self.directory.name)
+        self.settings = Settings(
+            "token", levels_database_path=str(root / "api.sqlite3"),
+            moderation_database_path=str(root / "moderation.sqlite3"),
+            ayla_minecraft_internal_token="internal-secret",
+        )
         self.server = SiteApiServer(self.settings, lambda: True)
 
     async def asyncTearDown(self):

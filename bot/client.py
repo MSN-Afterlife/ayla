@@ -117,7 +117,14 @@ class AylaBot(commands.Bot):
         guild = self.get_guild(configured) if configured else None
         return guild if guild is not None and guild.id == configured and not guild.unavailable else None
 
+    def _check_isolated_application(self) -> None:
+        expected = self._settings.isolated_production_application_id
+        if expected is not None and (self.user is None or self.user.id != expected):
+            raise RuntimeError("O token não pertence à aplicação dedicada da Ayla.")
+
     async def setup_hook(self) -> None:
+        # Run after Discord authentication but before any gateway registrations.
+        self._check_isolated_application()
         if self._site_api:
             await self._site_api.start()
         music_service = getattr(self, "_music_service", None)
@@ -235,7 +242,7 @@ class AylaBot(commands.Bot):
 
 
 def create_bot(settings: Settings) -> commands.Bot:
-    if settings.guild_economy_pilot_ids:
+    if settings.isolated_economy_guild_ids or settings.isolated_production_application_id is not None:
         validate_runtime_settings(settings)
     intents = discord.Intents.default()
     intents.message_content = True
@@ -251,7 +258,7 @@ def create_bot(settings: Settings) -> commands.Bot:
 
     async def sync_commands() -> None:
         async with sync_lock:
-            if settings.guild_economy_pilot_ids or not bot._slash_synced:
+            if settings.isolated_economy_guild_ids or not bot._slash_synced:
                 synced = await _sync_slash_commands(bot)
                 bot._slash_synced = True
                 if synced:
@@ -265,12 +272,12 @@ def create_bot(settings: Settings) -> commands.Bot:
 
     @bot.event
     async def on_guild_join(guild: discord.Guild) -> None:
-        if settings.guild_economy_pilot_ids and guild_mode(settings, guild.id) != "blocked":
+        if settings.isolated_economy_guild_ids and guild_mode(settings, guild.id) != "blocked":
             await sync_commands()
 
     @bot.event
     async def on_guild_available(guild: discord.Guild) -> None:
-        if settings.guild_economy_pilot_ids and bot.is_ready() and guild_mode(settings, guild.id) != "blocked":
+        if settings.isolated_economy_guild_ids and bot.is_ready() and guild_mode(settings, guild.id) != "blocked":
             await sync_commands()
 
     @bot.event
@@ -318,7 +325,7 @@ def create_bot(settings: Settings) -> commands.Bot:
 
 
 async def _sync_slash_commands(bot: commands.Bot) -> list[app_commands.AppCommand]:
-    if bot._settings.guild_economy_pilot_ids:
+    if bot._settings.isolated_economy_guild_ids:
         synced = []
         for guild in bot.guilds:
             mode = guild_mode(bot._settings, guild.id)

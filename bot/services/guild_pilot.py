@@ -1,4 +1,4 @@
-"""Explicit routing for the opt-in, isolated Ayla Discord pilot."""
+"""Explicit routing for the opt-in, isolated Ayla Discord deployment."""
 
 from bot.config import Settings
 from bot.services.economy_service import EconomyService
@@ -13,9 +13,11 @@ PILOT_COMMANDS = frozenset({
 
 
 def guild_mode(settings: Settings, guild_id: int | None) -> str:
-    if not settings.guild_economy_pilot_ids:
+    if settings.isolated_production_guild_id is not None:
+        return "pilot" if guild_id == settings.isolated_production_guild_id else "blocked"
+    if not settings.isolated_economy_guild_ids:
         return "legacy"
-    if guild_id in settings.guild_economy_pilot_ids:
+    if guild_id in settings.isolated_economy_guild_ids:
         return "pilot"
     if guild_id is not None and guild_id == settings.primary_guild_id:
         return "legacy"

@@ -161,6 +161,39 @@ class GuildPilotTests(unittest.IsolatedAsyncioTestCase):
             bot._guild_economies.resolve(MAIN)
         self.assertEqual(bot._guild_economies.resolve(A).get_profile(USER).balance, 0)
 
+    def isolated_settings(self):
+        return replace(
+            self.settings, environment="production", primary_guild_id=None,
+            guild_economy_pilot_ids=frozenset(), isolated_production_guild_id=A,
+            isolated_production_application_id=USER, openai_api_key=None,
+        )
+
+    async def test_isolated_production_publishes_only_in_new_guild(self):
+        bot = create_bot(self.isolated_settings())
+        with patch.object(type(bot), "guilds", [guild(MAIN), guild(B), guild(A)]), patch.object(bot.tree, "sync", AsyncMock(return_value=[])) as sync:
+            await _sync_slash_commands(bot)
+            self.assertEqual([call.kwargs["guild"].id for call in sync.await_args_list], [A])
+        for old in (MAIN, B, None):
+            with self.assertRaises(ValueError):
+                bot._guild_economies.resolve(old)
+        self.assertEqual(bot._guild_economies.resolve(A).get_profile(USER).balance, 0)
+        iso_interaction = SimpleNamespace(guild_id=MAIN, data={"name": "daily"}, response=response())
+        self.assertFalse(await bot.tree.interaction_check(iso_interaction))
+
+    def test_isolated_release_rejects_legacy_config_and_wrong_application(self):
+        settings = self.isolated_settings()
+        for override in ({"primary_guild_id": MAIN}, {"site_api_enabled": True},
+                         {"isolated_production_application_id": None}, {"lavalink_enabled": True},
+                         {"guild_economy_pilot_ids": frozenset({B})}):
+            with self.subTest(override=override), self.assertRaises(RuntimeError):
+                create_bot(replace(settings, **override))
+        bot = create_bot(settings)
+        bot._connection.user = SimpleNamespace(id=OTHER)
+        with self.assertRaisesRegex(RuntimeError, "token"):
+            bot._check_isolated_application()
+        bot._connection.user = SimpleNamespace(id=USER)
+        bot._check_isolated_application()
+
     def test_production_activation_and_legacy_id_overlap_are_refused(self):
         with self.assertRaises(RuntimeError):
             create_bot(replace(self.settings, environment="production"))

@@ -1,0 +1,37 @@
+name: ayla-discord-novo
+services:
+  ayla:
+    image: ayla-discord-novo:${AYLA_ISOLATED_RELEASE_SHA:?Use the reviewed exact release SHA}
+    build:
+      context: ../..
+      dockerfile: deploy/discord-isolated/Dockerfile
+    init: true
+    restart: unless-stopped
+    user: "1000:1000"
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    env_file:
+      - ${AYLA_ISOLATED_CREDENTIAL_FILE:?Use the dedicated private token file}
+    environment:
+      AYLA_ENV: production
+      AYLA_ISOLATED_PRODUCTION_GUILD_ID: ${AYLA_NEW_DISCORD_GUILD_ID:?Explicit new Discord guild ID}
+      AYLA_ISOLATED_PRODUCTION_APPLICATION_ID: ${AYLA_NEW_DISCORD_APP_ID:?Explicit dedicated application ID}
+      PRIMARY_GUILD_ID: ""
+      DISCORD_GUILD_ID: ""
+      AYLA_ECONOMY_PILOT_GUILD_IDS: ""
+      SITE_API_ENABLED: "false"
+      CHRISTMAS_ENABLED: "false"
+      LASTFM_ENABLED: "false"
+      LAVALINK_ENABLED: "false"
+      AYLA_REQUIRE_IGNORED_USERS: "false"
+      OPENAI_API_KEY: ""
+      PYTHONDONTWRITEBYTECODE: "1"
+    volumes:
+      - new_discord_data:/app/data
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+volumes:
+  new_discord_data:

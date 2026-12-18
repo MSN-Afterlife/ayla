@@ -68,6 +68,9 @@ class Settings:
     site_admin_api_key: str | None = None
     primary_guild_id: int | None = None
     guild_economy_pilot_ids: frozenset[int] = frozenset()
+    isolated_production_guild_id: int | None = None
+    isolated_production_application_id: int | None = None
+
     ayla_minecraft_internal_token: str | None = None
     migration_engine_base_url: str | None = None
     migration_engine_token: str | None = None
@@ -107,6 +110,12 @@ class Settings:
     lastfm_timeout_seconds: float = 10
     environment: str = "production"
     ignored_message_user_ids: frozenset[int] = frozenset()
+
+    @property
+    def isolated_economy_guild_ids(self) -> frozenset[int]:
+        if self.isolated_production_guild_id is not None:
+            return frozenset({self.isolated_production_guild_id})
+        return self.guild_economy_pilot_ids
 
     @property
     def ai_chat_enabled(self) -> bool:
@@ -185,6 +194,8 @@ def load_settings() -> Settings:
         site_admin_api_key=os.getenv("SITE_ADMIN_API_KEY"),
         primary_guild_id=_load_optional_int("PRIMARY_GUILD_ID", "DISCORD_GUILD_ID"),
         guild_economy_pilot_ids=_load_guild_economy_pilot_ids(),
+        isolated_production_guild_id=_load_exact_isolated_id("AYLA_ISOLATED_PRODUCTION_GUILD_ID"),
+        isolated_production_application_id=_load_exact_isolated_id("AYLA_ISOLATED_PRODUCTION_APPLICATION_ID"),
         ayla_minecraft_internal_token=os.getenv("AYLA_MINECRAFT_INTERNAL_TOKEN"),
         migration_engine_base_url=os.getenv("MIGRATION_ENGINE_BASE_URL"),
         migration_engine_token=os.getenv("MIGRATION_ENGINE_TOKEN"),
@@ -226,6 +237,18 @@ def load_settings() -> Settings:
     return settings
 
 
+def _load_exact_isolated_id(name: str) -> int | None:
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return None
+    if not raw.isascii() or not raw.isdecimal() or not 17 <= len(raw) <= 19:
+        raise RuntimeError(f"{name} deve conter um único ID do Discord.")
+    value = int(raw)
+    if not 10**16 <= value < 2**63:
+        raise RuntimeError(f"ID inválido em {name}.")
+    return value
+
+
 def _load_guild_economy_pilot_ids() -> frozenset[int]:
     raw = os.getenv("AYLA_ECONOMY_PILOT_GUILD_IDS", "").strip()
     if not raw:
@@ -243,6 +266,22 @@ def _load_guild_economy_pilot_ids() -> frozenset[int]:
 
 
 def validate_runtime_settings(settings: Settings) -> None:
+    if settings.isolated_production_guild_id is not None or settings.isolated_production_application_id is not None:
+        ids = (settings.isolated_production_guild_id, settings.isolated_production_application_id)
+        if (
+            settings.environment != "production"
+            or any(type(value) is not int or not 10**16 <= value < 2**63 for value in ids)
+            or settings.primary_guild_id is not None
+            or settings.guild_economy_pilot_ids
+        ):
+            raise RuntimeError("Produção isolada exige IDs exatos de servidor e app, sem servidor legado ou piloto.")
+        if any((
+            settings.site_api_enabled, settings.christmas_enabled, settings.lastfm_enabled,
+            settings.lavalink_enabled, settings.clickup_api_token,
+            settings.migration_engine_base_url, settings.migration_engine_token,
+            settings.ayla_minecraft_internal_token,
+        )):
+            raise RuntimeError("Integrações legadas devem ficar desativadas na produção isolada.")
     if settings.guild_economy_pilot_ids and settings.environment != "staging":
         raise RuntimeError("O piloto de economia por servidor só pode ser ativado em staging.")
     if settings.primary_guild_id in settings.guild_economy_pilot_ids:

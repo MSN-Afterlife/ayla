@@ -386,6 +386,10 @@ class SiteApiServer:
             return auth_failure
         info = self._bot_info_provider() if self._bot_info_provider else {}
         guild_id = info.get("guildId")
+        if self._settings.guild_onboard_ids and (
+            not self._settings.primary_guild_id or guild_id != self._settings.primary_guild_id
+        ):
+            return web.json_response({"ok": False, "error": "guild_unavailable"}, status=503)
         stats = self._moderation_service.get_stats(guild_id=guild_id)
         return web.json_response(
             {

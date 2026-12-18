@@ -67,6 +67,8 @@ class Settings:
     site_directory_invites_path: str = "data/site_directory_invites.json"
     site_admin_api_key: str | None = None
     primary_guild_id: int | None = None
+    guild_onboard_ids: frozenset[int] = frozenset()
+    guild_legacy_ids: frozenset[int] = frozenset()
     ayla_minecraft_internal_token: str | None = None
     migration_engine_base_url: str | None = None
     migration_engine_token: str | None = None
@@ -181,6 +183,8 @@ def load_settings() -> Settings:
         site_directory_invites_path=os.getenv("SITE_DIRECTORY_INVITES_PATH", "data/site_directory_invites.json"),
         site_admin_api_key=os.getenv("SITE_ADMIN_API_KEY"),
         primary_guild_id=_load_optional_int("PRIMARY_GUILD_ID", "DISCORD_GUILD_ID"),
+        guild_onboard_ids=_load_guild_ids("AYLA_ONBOARD_GUILD_IDS"),
+        guild_legacy_ids=_load_guild_ids("AYLA_LEGACY_GUILD_IDS"),
         ayla_minecraft_internal_token=os.getenv("AYLA_MINECRAFT_INTERNAL_TOKEN"),
         migration_engine_base_url=os.getenv("MIGRATION_ENGINE_BASE_URL"),
         migration_engine_token=os.getenv("MIGRATION_ENGINE_TOKEN"),
@@ -222,7 +226,39 @@ def load_settings() -> Settings:
     return settings
 
 
+def _load_guild_ids(name: str) -> frozenset[int]:
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return frozenset()
+    ids = set()
+    for entry in raw.split(","):
+        entry = entry.strip()
+        if not entry.isascii() or not entry.isdecimal() or len(entry) > 19:
+            raise RuntimeError(f"{name} deve conter apenas IDs numéricos válidos.")
+        value = int(entry)
+        if not 0 < value < 2**63:
+            raise RuntimeError(f"ID inválido em {name}.")
+        ids.add(value)
+    return frozenset(ids)
+
+
 def validate_runtime_settings(settings: Settings) -> None:
+    if settings.guild_legacy_ids and not settings.guild_onboard_ids:
+        raise RuntimeError("Lista legada exige a configuração do onboarding.")
+    if settings.guild_onboard_ids:
+        primary = settings.primary_guild_id
+        ids = settings.guild_onboard_ids | settings.guild_legacy_ids
+        if (
+            any(type(value) is not int or not 0 < value < 2**63 for value in ids)
+            or settings.guild_onboard_ids & settings.guild_legacy_ids
+            or primary in settings.guild_onboard_ids
+        ):
+            raise RuntimeError("Separe os IDs novos e legados; o servidor primário não pode ser novo.")
+        if settings.environment in {"prod", "production"}:
+            if type(primary) is not int or not 0 < primary < 2**63:
+                raise RuntimeError("Produção exige o ID primário legado.")
+            if settings.site_directory_guild_id and str(primary) != settings.site_directory_guild_id:
+                raise RuntimeError("O diretório deve continuar no ID primário legado.")
     if not settings.ai_chat_enabled and _load_bool("AYLA_REQUIRE_IGNORED_USERS", False) and not settings.ignored_message_user_ids:
         raise RuntimeError("Configure AYLA_IGNORED_MESSAGE_USER_IDS no ambiente privado antes de iniciar a produção.")
     if (

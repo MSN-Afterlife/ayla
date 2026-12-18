@@ -10,6 +10,7 @@ from bot.services.economy_service import EconomyService
 from bot.services.economy_images import SYMBOLS
 from bot.services.economy_images import build_bet_card
 from bot.services.staging_rbac import staging_prefix_check
+from bot.services.guild_pilot import GuildEconomyRouter, guild_mode
 
 
 DAILY_URL_SETTING = "daily_site_url"
@@ -32,11 +33,19 @@ HIGHLOW_CHOICES = [
 
 
 def setup_economy_commands(bot: commands.Bot, settings: Settings) -> None:
-    economy = EconomyService(settings, write_gate=getattr(bot, "_economy_write_gate", None))
+    router = getattr(bot, "_guild_economies", None) or GuildEconomyRouter(
+        settings, write_gate=getattr(bot, "_economy_write_gate", None),
+    )
+
+    def guild_id(ctx: commands.Context) -> int | None:
+        return ctx.guild.id if ctx.guild else None
 
     @bot.hybrid_command(name="saldo", aliases=["balance", "bal", "coins"], description="Mostra seu saldo.")
     async def balance(ctx: commands.Context, member: discord.Member | None = None) -> None:
+        economy = router.resolve(guild_id(ctx))
         target = member or ctx.author
+        if not await _validate_guild_member(ctx, target):
+            return
         profile = economy.get_profile(target.id)
         embed = discord.Embed(title="Carteira da Ayla", color=0x7AA7FF)
         embed.set_author(name=target.display_name, icon_url=target.display_avatar.url)
@@ -46,7 +55,8 @@ def setup_economy_commands(bot: commands.Bot, settings: Settings) -> None:
 
     @bot.hybrid_command(name="daily", aliases=["diario"], description="Coleta seus winks diarios ou abre o site configurado.")
     async def daily(ctx: commands.Context) -> None:
-        if _get_daily_direct_claim_enabled(economy, settings):
+        economy = router.resolve(guild_id(ctx))
+        if guild_mode(settings, guild_id(ctx)) == "pilot" or _get_daily_direct_claim_enabled(economy, settings):
             claim = economy.claim_daily(ctx.author.id)
             profile = claim.profile
             if claim.remaining_seconds:
@@ -84,6 +94,7 @@ def setup_economy_commands(bot: commands.Bot, settings: Settings) -> None:
     @bot.hybrid_command(name="dailyconfig", aliases=["configdaily"], description="Configura o link do daily no site.")
     @commands.check(staging_prefix_check("manage_guild"))
     async def daily_config(ctx: commands.Context, url: str | None = None) -> None:
+        economy = router.resolve(guild_id(ctx))
         if not url:
             daily_url = economy.get_setting(DAILY_URL_SETTING, settings.daily_site_url)
             await ctx.send(f"Link atual do daily: {daily_url}")
@@ -100,6 +111,7 @@ def setup_economy_commands(bot: commands.Bot, settings: Settings) -> None:
     @commands.check(staging_prefix_check("manage_guild"))
     @app_commands.choices(enabled=BOOLEAN_CHOICES)
     async def daily_bot(ctx: commands.Context, enabled: str | None = None) -> None:
+        economy = router.resolve(guild_id(ctx))
         if enabled is None:
             current = _get_daily_direct_claim_enabled(economy, settings)
             mode = "direto pelo `/daily`" if current else "redirecionando para o site"
@@ -120,6 +132,9 @@ def setup_economy_commands(bot: commands.Bot, settings: Settings) -> None:
     @bot.command(name="addmoney")
     @commands.check(staging_prefix_check("administrator"))
     async def add_money(ctx: commands.Context, member: discord.Member, amount: int) -> None:
+        economy = router.resolve(guild_id(ctx))
+        if not await _validate_guild_member(ctx, member):
+            return
         try:
             profile = economy.add_balance(member.id, amount)
         except ValueError as error:
@@ -134,6 +149,9 @@ def setup_economy_commands(bot: commands.Bot, settings: Settings) -> None:
 
     @bot.hybrid_command(name="pagar", aliases=["pay"], description="Transfere winks para outro usuario.")
     async def pay(ctx: commands.Context, member: discord.Member, amount: int) -> None:
+        economy = router.resolve(guild_id(ctx))
+        if not await _validate_guild_member(ctx, member):
+            return
         try:
             sender, receiver = economy.transfer(ctx.author.id, member.id, amount)
         except ValueError as error:
@@ -151,6 +169,7 @@ def setup_economy_commands(bot: commands.Bot, settings: Settings) -> None:
     @bot.hybrid_command(name="coinflip", aliases=["cf", "caracoroa"], description="Aposta cara ou coroa contra a Ayla.")
     @app_commands.choices(choice=COIN_CHOICES)
     async def coinflip(ctx: commands.Context, amount: int, choice: str) -> None:
+        economy = router.resolve(guild_id(ctx))
         normalized = _normalize_coin_choice(choice)
         if not normalized:
             await ctx.send("Escolha `cara` ou `coroa`.")
@@ -180,6 +199,7 @@ def setup_economy_commands(bot: commands.Bot, settings: Settings) -> None:
     @bot.hybrid_command(name="dado", aliases=["dice"], description="Aposta em um numero de 1 a 6.")
     @app_commands.choices(number=DICE_CHOICES)
     async def dice(ctx: commands.Context, amount: int, number: int) -> None:
+        economy = router.resolve(guild_id(ctx))
         if number < 1 or number > 6:
             await ctx.send("Escolha um numero entre 1 e 6.")
             return
@@ -197,6 +217,7 @@ def setup_economy_commands(bot: commands.Bot, settings: Settings) -> None:
 
     @bot.hybrid_command(name="slots", aliases=["slot", "cassino"], description="Aposta em uma maquina de slots.")
     async def slots(ctx: commands.Context, amount: int) -> None:
+        economy = router.resolve(guild_id(ctx))
         try:
             _validate_bet(economy, ctx.author.id, amount)
         except ValueError as error:
@@ -224,6 +245,7 @@ def setup_economy_commands(bot: commands.Bot, settings: Settings) -> None:
 
     @bot.hybrid_command(name="roleta", aliases=["roulette"], description="Aposta em vermelho, preto, par, impar ou numero 0-36.")
     async def roulette(ctx: commands.Context, amount: int, choice: str) -> None:
+        economy = router.resolve(guild_id(ctx))
         try:
             _validate_bet(economy, ctx.author.id, amount)
         except ValueError as error:
@@ -256,6 +278,7 @@ def setup_economy_commands(bot: commands.Bot, settings: Settings) -> None:
     @bot.hybrid_command(name="highlow", aliases=["maioroumenor", "hl"], description="Aposte se a proxima carta sera maior ou menor.")
     @app_commands.choices(choice=HIGHLOW_CHOICES)
     async def highlow(ctx: commands.Context, amount: int, choice: str) -> None:
+        economy = router.resolve(guild_id(ctx))
         normalized = _normalize_highlow_choice(choice)
         if not normalized:
             await ctx.send("Escolha `maior` ou `menor`.")
@@ -288,17 +311,19 @@ def setup_economy_commands(bot: commands.Bot, settings: Settings) -> None:
 
     @bot.hybrid_command(name="21", aliases=["blackjack", "bj"], description="Joga 21 contra a Ayla com botoes de pedir/parar.")
     async def blackjack(ctx: commands.Context, amount: int) -> None:
+        economy = router.resolve(guild_id(ctx))
         try:
             _validate_bet(economy, ctx.author.id, amount)
         except ValueError as error:
             await ctx.send(str(error))
             return
 
-        view = BlackjackView(economy, ctx.bot, ctx.author, amount)
+        view = BlackjackView(economy, ctx.bot, ctx.author, amount, guild_id=guild_id(ctx))
         await ctx.send(embed=view.embed(), view=view)
 
     @bot.hybrid_command(name="cartaalta", aliases=["war", "guerra"], description="Aposte na maior carta contra a Ayla.")
     async def high_card(ctx: commands.Context, amount: int) -> None:
+        economy = router.resolve(guild_id(ctx))
         try:
             _validate_bet(economy, ctx.author.id, amount)
         except ValueError as error:
@@ -327,6 +352,9 @@ def setup_economy_commands(bot: commands.Bot, settings: Settings) -> None:
 
     @bot.hybrid_command(name="apostar", aliases=["bet"], description="Desafia outro usuario para uma aposta cara ou coroa.")
     async def bet_user(ctx: commands.Context, member: discord.Member, amount: int) -> None:
+        economy = router.resolve(guild_id(ctx))
+        if not await _validate_guild_member(ctx, member):
+            return
         if member.bot:
             await ctx.send("Voce nao pode apostar com bots.")
             return
@@ -346,7 +374,7 @@ def setup_economy_commands(bot: commands.Bot, settings: Settings) -> None:
             color=0xF1C40F,
         )
         embed.add_field(name="Jogo", value="Cara ou coroa automatico. Quem vencer leva o valor apostado do outro.", inline=False)
-        await ctx.send(embed=embed, view=UserBetView(economy, bot, ctx.author, member, amount))
+        await ctx.send(embed=embed, view=UserBetView(economy, bot, ctx.author, member, amount, guild_id=guild_id(ctx)))
 
 
 class DailyRedirectView(discord.ui.View):
@@ -355,14 +383,35 @@ class DailyRedirectView(discord.ui.View):
         self.add_item(discord.ui.Button(label="Resgatar daily", url=url))
 
 
-class UserBetView(discord.ui.View):
-    def __init__(self, economy: EconomyService, bot: commands.Bot, challenger: discord.Member | discord.User, opponent: discord.Member | discord.User, amount: int) -> None:
+async def _validate_guild_member(ctx: commands.Context, member: discord.Member | discord.User) -> bool:
+    member_guild = getattr(member, "guild", None)
+    if ctx.guild is not None and member_guild is not None and member_guild.id != ctx.guild.id:
+        await ctx.send("A conta selecionada não pertence a este servidor.")
+        return False
+    return True
+
+
+class BoundEconomyView(discord.ui.View):
+    def __init__(self, guild_id: int | None) -> None:
         super().__init__(timeout=120)
+        self.guild_id = guild_id
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.guild_id == self.guild_id:
+            return True
+        await interaction.response.send_message("Essa ação pertence a outro servidor.", ephemeral=True)
+        return False
+
+
+class UserBetView(BoundEconomyView):
+    def __init__(self, economy: EconomyService, bot: commands.Bot, challenger: discord.Member | discord.User, opponent: discord.Member | discord.User, amount: int, *, guild_id: int | None = None) -> None:
+        super().__init__(guild_id)
         self._economy = economy
         self._bot = bot
         self._challenger = challenger
         self._opponent = opponent
         self._amount = amount
+        self._settled = False
 
     @discord.ui.button(label="Aceitar", style=discord.ButtonStyle.success)
     async def accept(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
@@ -377,8 +426,16 @@ class UserBetView(discord.ui.View):
             return
 
         winner, loser = random.sample([self._challenger, self._opponent], 2)
-        self._economy.add_balance(winner.id, self._amount)
-        self._economy.add_balance(loser.id, -self._amount)
+        if self._settled:
+            await interaction.response.send_message("Essa aposta já terminou.", ephemeral=True)
+            return
+        try:
+            self._economy.transfer(loser.id, winner.id, self._amount)
+        except ValueError as error:
+            await interaction.response.send_message(str(error), ephemeral=True)
+            return
+        self._settled = True
+        self.stop()
         embed = discord.Embed(
             title="Aposta finalizada",
             description=f"{winner.mention} venceu {_currency_inline(self._amount, self._bot)} de {loser.mention}.",
@@ -391,12 +448,17 @@ class UserBetView(discord.ui.View):
         if interaction.user.id != self._opponent.id:
             await interaction.response.send_message("Apenas a pessoa desafiada pode recusar.", ephemeral=True)
             return
+        if self._settled:
+            await interaction.response.send_message("Essa aposta já terminou.", ephemeral=True)
+            return
+        self._settled = True
+        self.stop()
         await interaction.response.edit_message(content="A aposta foi recusada.", embed=None, view=None)
 
 
-class BlackjackView(discord.ui.View):
-    def __init__(self, economy: EconomyService, bot: commands.Bot, player: discord.Member | discord.User, amount: int) -> None:
-        super().__init__(timeout=120)
+class BlackjackView(BoundEconomyView):
+    def __init__(self, economy: EconomyService, bot: commands.Bot, player: discord.Member | discord.User, amount: int, *, guild_id: int | None = None) -> None:
+        super().__init__(guild_id)
         self._economy = economy
         self._bot = bot
         self._player = player

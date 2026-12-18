@@ -67,6 +67,7 @@ class Settings:
     site_directory_invites_path: str = "data/site_directory_invites.json"
     site_admin_api_key: str | None = None
     primary_guild_id: int | None = None
+    guild_economy_pilot_ids: frozenset[int] = frozenset()
     ayla_minecraft_internal_token: str | None = None
     migration_engine_base_url: str | None = None
     migration_engine_token: str | None = None
@@ -109,6 +110,8 @@ class Settings:
 
     @property
     def ai_chat_enabled(self) -> bool:
+        if self.guild_economy_pilot_ids and self.primary_guild_id is None:
+            return False  # A pilot-only instance needs no chat credentials.
         return self.environment not in {"prod", "production"}
 
 
@@ -181,6 +184,7 @@ def load_settings() -> Settings:
         site_directory_invites_path=os.getenv("SITE_DIRECTORY_INVITES_PATH", "data/site_directory_invites.json"),
         site_admin_api_key=os.getenv("SITE_ADMIN_API_KEY"),
         primary_guild_id=_load_optional_int("PRIMARY_GUILD_ID", "DISCORD_GUILD_ID"),
+        guild_economy_pilot_ids=_load_guild_economy_pilot_ids(),
         ayla_minecraft_internal_token=os.getenv("AYLA_MINECRAFT_INTERNAL_TOKEN"),
         migration_engine_base_url=os.getenv("MIGRATION_ENGINE_BASE_URL"),
         migration_engine_token=os.getenv("MIGRATION_ENGINE_TOKEN"),
@@ -222,7 +226,27 @@ def load_settings() -> Settings:
     return settings
 
 
+def _load_guild_economy_pilot_ids() -> frozenset[int]:
+    raw = os.getenv("AYLA_ECONOMY_PILOT_GUILD_IDS", "").strip()
+    if not raw:
+        return frozenset()
+    ids = set()
+    for entry in raw.split(","):
+        entry = entry.strip()
+        if not entry.isascii() or not entry.isdecimal() or len(entry) > 20:
+            raise RuntimeError("AYLA_ECONOMY_PILOT_GUILD_IDS deve conter apenas IDs numéricos.")
+        guild_id = int(entry)
+        if not 0 < guild_id < 2**63:
+            raise RuntimeError("ID inválido em AYLA_ECONOMY_PILOT_GUILD_IDS.")
+        ids.add(guild_id)
+    return frozenset(ids)
+
+
 def validate_runtime_settings(settings: Settings) -> None:
+    if settings.guild_economy_pilot_ids and settings.environment != "staging":
+        raise RuntimeError("O piloto de economia por servidor só pode ser ativado em staging.")
+    if settings.primary_guild_id in settings.guild_economy_pilot_ids:
+        raise RuntimeError("O servidor primário não pode participar do piloto com dados zerados.")
     if not settings.ai_chat_enabled and _load_bool("AYLA_REQUIRE_IGNORED_USERS", False) and not settings.ignored_message_user_ids:
         raise RuntimeError("Configure AYLA_IGNORED_MESSAGE_USER_IDS no ambiente privado antes de iniciar a produção.")
     if (

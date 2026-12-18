@@ -53,3 +53,28 @@ criar automaticamente saldo a partir dos leitores de legado.
    parar a operação, não desviar para outra guild.
 4. Migrar os outros recursos por módulo, só então abrir o piloto do MSN novo.
    Sem mudança no site antigo. Não remover tabelas legadas nesta fase.
+
+## Piloto Discord (staging privado, ativação manual)
+
+A aplicação existente não é alterada por padrão. Use uma **aplicação de teste
+separada**, banco e volume novos, sem bind do serviço de produção. Configure
+`AYLA_ENV=staging` e `AYLA_ECONOMY_PILOT_GUILD_IDS` com os IDs de dois servidores
+privados. Para teste exclusivo de Ayla não conecte a API do site, Minecraft,
+integrações externas ou credenciais de produção. Não use o ID de produção na
+lista, nem reutilize o ID primário configurado no staging.
+
+O piloto registra somente carteira, daily direto no Discord, transferências,
+jogos de economia já ligados à carteira e ranking local. XP de mensagens e
+administração no piloto não incrementa o ranking global. Apostas com botões
+são vinculadas ao servidor de origem; pagamento entre jogadores é uma única
+transferência. Comandos e mensagens de servidores fora da lista são barrados,
+salvo a guild primária explícita que continua no comportamento anterior.
+Perfis com configurações globais, ranking global, IA/chat legado, site,
+Minecraft, moderação e módulos não migrados não entram no piloto.
+
+Ensaiar com a mesma conta nos dois servidores: resgatar daily no A e depois no
+B, transferir dentro do A, verificar saldos/XP distintos, testar aposta com
+botões, comparar permissões distintas e negar guild homônima não cadastrada.
+Confirmar que o banco legado não mudou. Para parar o ensaio, pare a instância
+isolada; não volte ao comportamento legado com a mesma instância ainda
+conectada às guilds do piloto. Preserve seus dados separados.

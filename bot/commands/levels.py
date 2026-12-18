@@ -10,6 +10,7 @@ from bot.services.level_images import build_level_card
 from bot.services.level_images import build_profile_card
 from bot.services.level_images import can_render_profile_background
 from bot.services.economy_service import EconomyService
+from bot.services.guild_pilot import guild_mode
 from bot.services.level_service import LevelProfile
 from bot.services.level_service import LevelService
 from bot.services.media_search import MediaSearch
@@ -39,7 +40,6 @@ def setup_level_commands(bot: commands.Bot, settings: Settings) -> None:
             return
 
         profile = level_service.get_guild_profile(ctx.guild.id, target.id, target.display_name)
-        customization = level_service.get_profile_customization(target.id)
         file = await build_level_card(target, profile, f"Rank local - {ctx.guild.name}", ctx.guild)
         await ctx.send(file=file)
 
@@ -51,7 +51,10 @@ def setup_level_commands(bot: commands.Bot, settings: Settings) -> None:
             return
 
         try:
-            _, guild_profile = level_service.add_xp(ctx.guild.id, member.id, member.display_name, amount)
+            _, guild_profile = level_service.add_xp(
+                ctx.guild.id, member.id, member.display_name, amount,
+                award_global=guild_mode(settings, ctx.guild.id) != "pilot",
+            )
         except ValueError as error:
             await ctx.send(str(error))
             return

@@ -36,7 +36,7 @@ class LevelService:
         self._background_storage = ProfileBackgroundStorage(settings.profile_background_storage_path)
         self._initialize()
 
-    def add_message_xp(self, guild_id: int, user_id: int, user_name: str) -> tuple[LevelProfile, LevelProfile] | None:
+    def add_message_xp(self, guild_id: int, user_id: int, user_name: str, *, award_global: bool = True) -> tuple[LevelProfile | None, LevelProfile] | None:
         now = int(time.time())
 
         with closing(self._connect()) as connection:
@@ -57,26 +57,28 @@ class LevelService:
                 """,
                 (guild_id, user_id, now),
             )
-            self._add_xp(connection, "global_levels", user_id, None, user_name, xp_gain)
+            if award_global:
+                self._add_xp(connection, "global_levels", user_id, None, user_name, xp_gain)
             self._add_xp(connection, "guild_levels", user_id, guild_id, user_name, xp_gain)
             connection.commit()
 
         return (
-            self.get_global_profile(user_id, user_name),
+            self.get_global_profile(user_id, user_name) if award_global else None,
             self.get_guild_profile(guild_id, user_id, user_name),
         )
 
-    def add_xp(self, guild_id: int, user_id: int, user_name: str, amount: int) -> tuple[LevelProfile, LevelProfile]:
+    def add_xp(self, guild_id: int, user_id: int, user_name: str, amount: int, *, award_global: bool = True) -> tuple[LevelProfile | None, LevelProfile]:
         if amount <= 0:
             raise ValueError("A quantidade de XP precisa ser maior que zero.")
 
         with closing(self._connect()) as connection:
-            self._add_admin_xp(connection, "global_levels", user_id, None, user_name, amount)
+            if award_global:
+                self._add_admin_xp(connection, "global_levels", user_id, None, user_name, amount)
             self._add_admin_xp(connection, "guild_levels", user_id, guild_id, user_name, amount)
             connection.commit()
 
         return (
-            self.get_global_profile(user_id, user_name),
+            self.get_global_profile(user_id, user_name) if award_global else None,
             self.get_guild_profile(guild_id, user_id, user_name),
         )
 

@@ -30,7 +30,8 @@ from bot.commands.presence import start_presence_rotation
 from bot.commands.staging import setup_minecraft_auth_commands
 from bot.commands.uno import setup_uno_commands
 from bot.commands.bingo import setup_bingo_commands
-from bot.config import Settings
+from bot.config import Settings, validate_runtime_settings
+from bot.services.guild_pilot import GuildEconomyRouter, PILOT_COMMANDS, command_allowed, guild_mode
 from bot.command_debug import setup_command_debug
 from bot.events.messages import setup_message_events
 from bot.services.chat_config import ChatConfigStore
@@ -45,12 +46,28 @@ from bot.services.lastfm_scrobble import LastFmScrobbler
 from bot.commands.lastfm import setup_lastfm_commands
 
 
+class GuildPilotCommandTree(app_commands.CommandTree):
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        settings = self.client._settings
+        command = interaction.data.get("name", "") if interaction.data else ""
+        if command_allowed(settings, interaction.guild_id, command):
+            return True
+        if not interaction.response.is_done():
+            await interaction.response.send_message(
+                "Esse comando não está disponível neste servidor.", ephemeral=True,
+            )
+        return False
+
+
 class AylaBot(commands.Bot):
     def __init__(self, settings: Settings, *args, **kwargs) -> None:
-        super().__init__(*args, **kwargs)
+        super().__init__(*args, tree_cls=GuildPilotCommandTree, **kwargs)
+        self._settings = settings
+        self._pilot_synced_guilds: set[int] = set()
         # This is the explicit application bootstrap. A missing operational
         # state starts OPEN only here; a constructed gate elsewhere fails closed.
         self._economy_write_gate = EconomyWriteGate.bootstrap_open(settings.economy_write_gate_state_path)
+        self._guild_economies = GuildEconomyRouter(settings, self._economy_write_gate)
         self._lastfm = LastFmService(settings)
         self._lastfm_scrobbler = LastFmScrobbler(self._lastfm)
         self._minecraft_identity_store = MinecraftIdentityStore(settings)
@@ -96,14 +113,9 @@ class AylaBot(commands.Bot):
         return self.get_guild(configured) if configured else None
 
     def _select_primary_guild(self) -> discord.Guild | None:
-        if self._settings.primary_guild_id:
-            configured = self.get_guild(self._settings.primary_guild_id)
-            if configured is not None:
-                return configured
-        for guild in self.guilds:
-            if "msn afterlife" in guild.name.lower():
-                return guild
-        return self.guilds[0] if self.guilds else None
+        configured = self._settings.primary_guild_id
+        guild = self.get_guild(configured) if configured else None
+        return guild if guild is not None and guild.id == configured and not guild.unavailable else None
 
     async def setup_hook(self) -> None:
         if self._site_api:
@@ -223,26 +235,54 @@ class AylaBot(commands.Bot):
 
 
 def create_bot(settings: Settings) -> commands.Bot:
+    if settings.guild_economy_pilot_ids:
+        validate_runtime_settings(settings)
     intents = discord.Intents.default()
     intents.message_content = True
 
     bot = AylaBot(settings, command_prefix=settings.command_prefix, intents=intents, help_command=None)
-    bot._settings = settings
     if settings.environment == "staging":
         bot._staging_rbac = StagingRbacStore(settings.levels_database_path)
     bot._slash_synced = False
     bot.started_at = utcnow()
     chat_config = ChatConfigStore(settings.chat_config_path)
 
+    sync_lock = asyncio.Lock()
+
+    async def sync_commands() -> None:
+        async with sync_lock:
+            if settings.guild_economy_pilot_ids or not bot._slash_synced:
+                synced = await _sync_slash_commands(bot)
+                bot._slash_synced = True
+                if synced:
+                    names = ", ".join(command.name for command in synced)
+                    print(f"{len(synced)} comandos slash sincronizados: {names}")
+
     @bot.event
     async def on_ready() -> None:
-        if not bot._slash_synced:
-            synced = await _sync_slash_commands(bot)
-            bot._slash_synced = True
-            names = ", ".join(command.name for command in synced)
-            print(f"{len(synced)} comandos slash sincronizados: {names}")
-
+        await sync_commands()
         print(f"Bot conectado como {bot.user}")
+
+    @bot.event
+    async def on_guild_join(guild: discord.Guild) -> None:
+        if settings.guild_economy_pilot_ids and guild_mode(settings, guild.id) != "blocked":
+            await sync_commands()
+
+    @bot.event
+    async def on_guild_available(guild: discord.Guild) -> None:
+        if settings.guild_economy_pilot_ids and bot.is_ready() and guild_mode(settings, guild.id) != "blocked":
+            await sync_commands()
+
+    @bot.event
+    async def on_guild_remove(guild: discord.Guild) -> None:
+        bot._pilot_synced_guilds.discard(guild.id)
+
+    @bot.check
+    async def check_guild_scope(ctx: commands.Context) -> bool:
+        return command_allowed(
+            settings, ctx.guild.id if ctx.guild else None,
+            ctx.command.qualified_name if ctx.command else "",
+        )
 
     setup_basic_commands(bot)
     if bot._seasonal is not None:
@@ -278,6 +318,24 @@ def create_bot(settings: Settings) -> commands.Bot:
 
 
 async def _sync_slash_commands(bot: commands.Bot) -> list[app_commands.AppCommand]:
+    if bot._settings.guild_economy_pilot_ids:
+        synced = []
+        for guild in bot.guilds:
+            mode = guild_mode(bot._settings, guild.id)
+            if mode == "blocked" or guild.unavailable or guild.id in bot._pilot_synced_guilds:
+                continue
+            target = discord.Object(id=guild.id)
+            if mode == "pilot":
+                bot.tree.clear_commands(guild=target)
+                for command in bot.tree.get_commands():
+                    if command.name in PILOT_COMMANDS:
+                        bot.tree.add_command(command, guild=target)
+            else:
+                bot.tree.copy_global_to(guild=target)
+            synced.extend(await bot.tree.sync(guild=target))
+            bot._pilot_synced_guilds.add(guild.id)
+        return synced
+
     local_commands = bot.tree.get_commands()
     bot.tree.clear_commands(guild=None)
     await bot.tree.sync()

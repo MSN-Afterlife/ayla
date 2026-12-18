@@ -39,7 +39,6 @@ def setup_level_commands(bot: commands.Bot, settings: Settings) -> None:
             return
 
         profile = level_service.get_guild_profile(ctx.guild.id, target.id, target.display_name)
-        customization = level_service.get_profile_customization(target.id)
         file = await build_level_card(target, profile, f"Rank local - {ctx.guild.name}", ctx.guild)
         await ctx.send(file=file)
 
@@ -89,6 +88,11 @@ def setup_level_commands(bot: commands.Bot, settings: Settings) -> None:
         await interaction.response.defer()
         file = await build_level_card(target, profile, "Rank global", interaction.guild)
         await interaction.followup.send(file=file)
+
+    if settings.guild_onboard_ids:
+        bot.tree.add_command(app_commands.Command(
+            name="rankglobal", description="Mostra seu rank global.", callback=level_global_slash.callback,
+        ))
 
     @bot.command(name="perfil", aliases=["profile"])
     async def profile(ctx: commands.Context, member: discord.Member | None = None) -> None:

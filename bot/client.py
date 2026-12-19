@@ -241,6 +241,9 @@ def create_bot(settings: Settings) -> commands.Bot:
     setup_migration_commands(bot, settings)
     if settings.environment == "staging":
         setup_minecraft_auth_commands(bot, settings, client=bot._migration_engine_client, rbac_store=bot._staging_rbac)
+        from bot.commands.staff import setup_staff_commands
+
+        setup_staff_commands(bot, settings)
     setup_message_events(bot, settings, chat_config)
     setup_command_debug(bot)
     return bot

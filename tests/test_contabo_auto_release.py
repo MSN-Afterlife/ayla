@@ -1,4 +1,6 @@
 """Isolated regression tests for Contabo automatic and manual release dispatch."""
+import hashlib
+import importlib.util
 import os
 from pathlib import Path
 import shutil
@@ -128,3 +130,64 @@ printf '%s\\trefs/heads/main\\n' "$FAKE_HEAD"
                     env={**self.env, "SSH_ORIGINAL_COMMAND": command},
                 )
                 self.assertEqual(r.returncode, code, r.stderr)
+
+
+@unittest.skipUnless(sys.platform.startswith("linux"), "Linux file flags required")
+class EnvReceiptTest(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name)
+        self.config = self.root / "config"
+        self.state = self.root / "watcher"
+        self.config.mkdir(mode=0o750)
+        self.state.mkdir(mode=0o700)
+        self.env = self.config / "prod.env"
+        self.baseline = self.state / "prod.env"
+        self.cookies = self.state / "cookies.txt"
+        self.staging = self.state / "staging.env"
+        for path, content, mode in [
+            (self.env, b"TEST_VALUE=redacted\n", 0o640),
+            (self.baseline, b"0" * 64 + b"\n", 0o600),
+            (self.cookies, b"cookie baseline\n", 0o600),
+            (self.staging, b"staging baseline\n", 0o600),
+        ]:
+            path.write_bytes(content)
+            path.chmod(mode)
+        spec = importlib.util.spec_from_file_location("ayla_env_receipt", HOST / "ayla-env-receipt.py")
+        self.receipt = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.receipt)
+        self.uid = os.getuid()
+
+    def test_receipt_updates_only_prod_digest(self):
+        value = self.receipt.capture(self.env, self.uid)
+        self.assertNotIn("TEST_VALUE", value)
+        self.assertTrue(self.receipt.record(value, self.env, self.state, self.uid))
+        self.assertEqual(self.baseline.read_text(), hashlib.sha256(self.env.read_bytes()).hexdigest() + "\n")
+        self.assertEqual(self.cookies.read_bytes(), b"cookie baseline\n")
+        self.assertEqual(self.staging.read_bytes(), b"staging baseline\n")
+        self.assertEqual(self.baseline.stat().st_mode & 0o777, 0o600)
+
+    def test_env_change_and_even_replacement_with_same_bytes_is_not_acknowledged(self):
+        value = self.receipt.capture(self.env, self.uid)
+        before = self.env.read_bytes()
+        self.env.write_bytes(b"TEST_VALUE=other\n")
+        self.assertFalse(self.receipt.record(value, self.env, self.state, self.uid))
+        replacement = self.config / "replacement"
+        replacement.write_bytes(before)
+        replacement.chmod(0o640)
+        replacement.replace(self.env)
+        self.assertFalse(self.receipt.record(value, self.env, self.state, self.uid))
+        self.assertEqual(self.baseline.read_bytes(), b"0" * 64 + b"\n")
+
+    def test_unsafe_baseline_paths_are_not_acknowledged(self):
+        value = self.receipt.capture(self.env, self.uid)
+        pointed = self.state / "pointed"
+        self.baseline.rename(pointed)
+        self.baseline.symlink_to(pointed)
+        self.assertFalse(self.receipt.record(value, self.env, self.state, self.uid))
+        self.assertEqual(pointed.read_bytes(), b"0" * 64 + b"\n")
+        self.baseline.unlink()
+        pointed.rename(self.baseline)
+        self.baseline.chmod(0o666)
+        self.assertFalse(self.receipt.record(value, self.env, self.state, self.uid))

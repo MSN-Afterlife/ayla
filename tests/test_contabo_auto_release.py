@@ -203,3 +203,69 @@ class EnvReceiptTest(unittest.TestCase):
         self.config.chmod(0o0770)
         with self.assertRaises(ValueError):
             self.receipt.capture(self.env, self.uid, gid)
+
+
+@unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("bash"), "Linux with bash required")
+class LavalinkReadinessTest(unittest.TestCase):
+    def run_readiness(self, scenario):
+        engine = (REPO / "scripts" / "deploy-remote.sh").read_text()
+        readiness = engine.split("wait_for_health() {\n", 1)[1].split("\nrestore_previous_release()", 1)[0]
+        harness = r'''
+set -euo pipefail
+environment=prod
+ticks=0
+sleep() { [[ "$1" == 5 ]]; (( ticks+=1 )); }
+docker() {
+    case "$4" in
+        ayla-prod-bot)
+            if [[ "$1" != inspect ]]; then exit 99; fi
+            if [[ "$SCENARIO" == bot_stalled ]]; then echo 'running starting'; else echo 'running healthy'; fi
+            ;;
+        ayla-prod-site-api) echo 'running healthy' ;;
+        ayla-prod-lavalink)
+            case "$SCENARIO" in
+                cold)
+                    if (( ticks >= 45 )); then echo 'running healthy'; else echo 'running starting'; fi
+                    ;;
+                timeout) echo 'running starting' ;;
+                unhealthy) echo 'running unhealthy' ;;
+                exited) echo 'exited starting' ;;
+                dead) echo 'dead starting' ;;
+                *) exit 99 ;;
+            esac
+            ;;
+        *) exit 99 ;;
+    esac
+}
+'''
+        script = harness + "\nwait_for_health() {\n" + readiness
+        script += '\nif wait_for_health; then result=0; else result=$?; fi\nprintf "%s %s\\n" "$result" "$ticks"\n'
+        return subprocess.run(
+            ["bash", "-e", "-c", script], env={**os.environ, "SCENARIO": scenario},
+            text=True, capture_output=True, check=True, timeout=5,
+        )
+
+    def test_slow_but_healthy_lavalink_passes_after_original_budget(self):
+        result = self.run_readiness("cold")
+        self.assertEqual(result.stdout.strip(), "0 45")
+
+    def test_lavalink_has_finite_five_minute_polling_budget(self):
+        result = self.run_readiness("timeout")
+        self.assertEqual(result.stdout.strip(), "1 60")
+        self.assertIn("lavalink timed out", result.stderr)
+
+    def test_genuinely_unhealthy_or_terminated_lavalink_fails_immediately(self):
+        for status in ("unhealthy", "exited", "dead"):
+            with self.subTest(status=status):
+                result = self.run_readiness(status)
+                self.assertEqual(result.stdout.strip(), "1 0")
+                self.assertIn("lavalink failed readiness", result.stderr)
+
+    def test_bot_budget_and_lavalink_probe_are_not_relaxed(self):
+        result = self.run_readiness("bot_stalled")
+        self.assertEqual(result.stdout.strip(), "1 23")
+        self.assertIn("bot timed out", result.stderr)
+        lavalink = (REPO / "deploy" / "compose.yml").read_text().split("\n  lavalink:\n", 1)[1].split("\n  site-api:", 1)[0]
+        for setting in ("Authorization:", "http://127.0.0.1:2333/version", "restart: unless-stopped",
+                        "interval: 15s", "timeout: 5s", "retries: 8", "start_period: 3m"):
+            self.assertIn(setting, lavalink)

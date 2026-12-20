@@ -41,15 +41,15 @@ printf '%s\\trefs/heads/main\\n' "$FAKE_HEAD"
             .replace("$EUID == 0 && ", "")
             .replace("/etc/ayla-release", str(self.state))
             .replace("== 0:600", f"== {os.geteuid()}:600")
-            .replace("/usr/bin/git", str(fake_git))
-            .replace("/usr/bin/systemctl", str(fake_systemctl))
-            .replace("/usr/bin/readlink", str(fake_readlink))
-            .replace("/usr/bin/docker", str(fake_docker))
+            .replace("/usr/bin/git", f"/usr/bin/bash {fake_git}")
+            .replace("/usr/bin/systemctl", f"/usr/bin/bash {fake_systemctl}")
+            .replace("/usr/bin/readlink", f"/usr/bin/bash {fake_readlink}")
+            .replace("/usr/bin/docker", f"/usr/bin/bash {fake_docker}")
             .replace("/opt/ayla/locks/prod.lock", str(self.production_lock))
             .replace("flock -w 120 7", "flock -w 0 7")
         )
         self.forced = self.root / "forced"
-        self.forced.write_text((HOST / "ayla-release-ssh").read_text().replace("/usr/bin/sudo", str(fake_sudo)))
+        self.forced.write_text((HOST / "ayla-release-ssh").read_text().replace("/usr/bin/sudo", f"/usr/bin/bash {fake_sudo}"))
         self.marker = self.state / "auto-enabled"
 
     def _stub(self, name, body):

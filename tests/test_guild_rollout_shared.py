@@ -137,7 +137,7 @@ class SharedWalletRollout(unittest.IsolatedAsyncioTestCase):
         from bot.commands.staging import MSN_MINECRAFT_AUTH_GUILD_ID, _guard
 
         self.assertIsNone(self.bot.tree.get_command("minecraft").get_command("auth"))
-        settings = replace(self.settings, environment="staging", guild_onboard_ids=frozenset(), guild_legacy_ids=frozenset())
+        settings = replace(self.settings, environment="staging", ai_chat_enabled=False, guild_onboard_ids=frozenset(), guild_legacy_ids=frozenset())
         stage = create_bot(settings)
         self.assertIsNone(stage.tree.get_command("minecraft").get_command("auth"))
         same_name_msn = guild(MSN_MINECRAFT_AUTH_GUILD_ID)

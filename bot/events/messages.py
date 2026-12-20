@@ -8,7 +8,7 @@ from bot.services.chat_engine import ChatEngine
 from bot.services.chat_engine import ChatEngineError
 from bot.services.chat_config import ChatConfigStore
 from bot.services.level_service import LevelService
-from bot.services.guild_rollout import guild_mode
+from bot.services.guild_rollout import LOCAL_ADMIN_COMMANDS, guild_mode
 
 
 def setup_message_events(bot: commands.Bot, settings: Settings, chat_config: ChatConfigStore) -> None:
@@ -25,6 +25,10 @@ def setup_message_events(bot: commands.Bot, settings: Settings, chat_config: Cha
 
         mode = guild_mode(settings, message.guild.id if message.guild else None)
         if mode == "blocked":
+            if _is_command_message(message.content, bot.command_prefix):
+                ctx = await bot.get_context(message)
+                if ctx.command and ctx.command.qualified_name in LOCAL_ADMIN_COMMANDS:
+                    await bot.invoke(ctx)
             return
         await bot.process_commands(message)
         if mode == "dm":

@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock
 
 import discord
 
-from bot.commands.staging import _MinecraftAuthBypassView, _guard, _send_status, _set_and_confirm
+from bot.commands.staging import MSN_MINECRAFT_AUTH_GUILD_ID, _MinecraftAuthBypassView, _guard, _send_status, _set_and_confirm
 from bot.services.migration_engine_client import MigrationEngineUnavailable
 
 
@@ -66,7 +66,7 @@ class StagingCommandTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_ativacao_confirmada(self):
         client = FakeStagingClient([True])
-        view = _MinecraftAuthBypassView(client, "42", enabled=True, rbac_store=self.rbac, guild_id=100)
+        view = _MinecraftAuthBypassView(client, "42", enabled=True, rbac_store=self.rbac, guild_id=MSN_MINECRAFT_AUTH_GUILD_ID)
         interaction = fake_interaction(user_id=42)
         await view.children[0].callback(interaction)
         self.assertEqual(client.set_calls, [True])
@@ -74,7 +74,7 @@ class StagingCommandTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_cancelamento(self):
         client = FakeStagingClient([False])
-        view = _MinecraftAuthBypassView(client, "42", enabled=True, rbac_store=self.rbac, guild_id=100)
+        view = _MinecraftAuthBypassView(client, "42", enabled=True, rbac_store=self.rbac, guild_id=MSN_MINECRAFT_AUTH_GUILD_ID)
         interaction = fake_interaction(user_id=42)
         await view.children[1].callback(interaction)
         self.assertEqual(client.set_calls, [])
@@ -102,15 +102,21 @@ class StagingCommandTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_botao_por_outro_operador_recusado(self):
         client = FakeStagingClient([True])
-        view = _MinecraftAuthBypassView(client, "42", enabled=True, rbac_store=self.rbac, guild_id=100)
+        view = _MinecraftAuthBypassView(client, "42", enabled=True, rbac_store=self.rbac, guild_id=MSN_MINECRAFT_AUTH_GUILD_ID)
         interaction = fake_interaction(user_id=99)
         await view.children[0].callback(interaction)
         self.assertEqual(client.set_calls, [])
         self.assertIn("outro operador", interaction.response.send_message.await_args.args[0])
 
+    async def test_botao_nao_aceita_administrador_de_outra_guild(self):
+        client = FakeStagingClient()
+        view = _MinecraftAuthBypassView(client, "42", enabled=True, rbac_store=self.rbac, guild_id=MSN_MINECRAFT_AUTH_GUILD_ID)
+        await view.children[0].callback(fake_interaction(guild_id=100))
+        self.assertEqual(client.set_calls, [])
+
     async def test_botao_expirado(self):
         client = FakeStagingClient([True])
-        view = _MinecraftAuthBypassView(client, "42", enabled=True, rbac_store=self.rbac, guild_id=100)
+        view = _MinecraftAuthBypassView(client, "42", enabled=True, rbac_store=self.rbac, guild_id=MSN_MINECRAFT_AUTH_GUILD_ID)
         view.expires_at = datetime(2025, 1, 1, tzinfo=timezone.utc)
         interaction = fake_interaction(user_id=42)
         await view.children[0].callback(interaction)
@@ -118,11 +124,11 @@ class StagingCommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("expirou", interaction.response.send_message.await_args.args[0])
 
 
-def fake_interaction(*, user_id=42, admin=True):
+def fake_interaction(*, user_id=42, admin=True, guild_id=MSN_MINECRAFT_AUTH_GUILD_ID):
     response = MutableResponse()
     followup = SimpleNamespace(send=AsyncMock())
     permissions = SimpleNamespace(administrator=admin)
-    guild = SimpleNamespace(id=100)
+    guild = SimpleNamespace(id=guild_id)
     return SimpleNamespace(
         user=SimpleNamespace(id=user_id, guild=guild, roles=[SimpleNamespace(id=200)], guild_permissions=permissions),
         guild=guild,

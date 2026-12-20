@@ -27,11 +27,11 @@ from bot.commands.moderation import setup_moderation_commands
 from bot.commands.music import setup_music_commands
 from bot.commands.presence import setup_presence_commands
 from bot.commands.presence import start_presence_rotation
-from bot.commands.staging import setup_minecraft_auth_commands
+from bot.commands.staging import MSN_MINECRAFT_AUTH_GUILD_ID, setup_minecraft_auth_commands
 from bot.commands.uno import setup_uno_commands
 from bot.commands.bingo import setup_bingo_commands
 from bot.config import Settings, validate_runtime_settings
-from bot.services.guild_rollout import command_allowed, guild_mode
+from bot.services.guild_rollout import RETIRED_DISCORD_COMMANDS, command_allowed, guild_mode
 from bot.command_debug import setup_command_debug
 from bot.events.messages import setup_message_events
 from bot.services.chat_config import ChatConfigStore
@@ -311,9 +311,18 @@ def create_bot(settings: Settings) -> commands.Bot:
     setup_migration_commands(bot, settings)
     if settings.environment == "staging":
         setup_minecraft_auth_commands(bot, settings, client=bot._migration_engine_client, rbac_store=bot._staging_rbac)
+    for retired in RETIRED_DISCORD_COMMANDS:
+        bot.remove_command(retired)  # discord.py also removes prefix aliases.
+        bot.tree.remove_command(retired)
     setup_message_events(bot, settings, chat_config)
     setup_command_debug(bot)
     return bot
+
+
+def _apply_minecraft_auth_guild_override(bot: commands.Bot, target: discord.Object) -> None:
+    group = getattr(bot, "_restricted_minecraft_auth_group", None)
+    if group is not None and target.id == MSN_MINECRAFT_AUTH_GUILD_ID:
+        bot.tree.add_command(group, guild=target, override=True)
 
 
 async def _sync_slash_commands(bot: commands.Bot) -> list[app_commands.AppCommand]:
@@ -332,6 +341,7 @@ async def _sync_slash_commands(bot: commands.Bot) -> list[app_commands.AppComman
             else:
                 bot.tree.copy_global_to(guild=target)
                 bot.tree.remove_command("rankglobal", guild=target)
+            _apply_minecraft_auth_guild_override(bot, target)
             synced.extend(await bot.tree.sync(guild=target))
             bot._rollout_synced_guilds.add(guild.id)
         return synced
@@ -347,6 +357,7 @@ async def _sync_slash_commands(bot: commands.Bot) -> list[app_commands.AppComman
         for guild in bot.guilds:
             guild_object = discord.Object(id=guild.id)
             bot.tree.copy_global_to(guild=guild_object)
+            _apply_minecraft_auth_guild_override(bot, guild_object)
             guild_synced = await bot.tree.sync(guild=guild_object)
             synced.extend(guild_synced)
             print(f"{len(guild_synced)} comandos slash sincronizados no servidor {guild.name} ({guild.id}).")

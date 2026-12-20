@@ -134,19 +134,25 @@ compose() {
 }
 
 wait_for_health() {
-  local container status
+  local container state status probe attempt attempts
   for container in "ayla-$environment-bot" "ayla-$environment-site-api" "ayla-$environment-lavalink"; do
-    for _ in $(seq 1 24); do
-      status=$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$container" 2>/dev/null || true)
-      if test "$status" = healthy; then
-        break
-      fi
-      if test "$status" = unhealthy || test "$status" = exited || test "$status" = dead; then
+    attempts=24
+    # Poll at t=0, 5, ..., 300s for Lavalink; the bot and API keep their prior budget.
+    if [[ "$container" == "ayla-$environment-lavalink" ]]; then attempts=61; fi
+    for (( attempt=1; attempt<=attempts; attempt++ )); do
+      probe=$(docker inspect --format '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' "$container" 2>/dev/null || true)
+      read -r state status <<< "$probe"
+      if [[ "$state" == exited || "$state" == dead || "$status" == unhealthy ]]; then
+        echo "$container failed readiness (${state:-unknown}/${status:-unknown})" >&2
         return 1
       fi
-      sleep 5
+      if [[ "$state" == running && "$status" == healthy ]]; then break; fi
+      if (( attempt < attempts )); then sleep 5; fi
     done
-    test "${status:-}" = healthy || return 1
+    if [[ "$state" != running || "$status" != healthy ]]; then
+      echo "$container timed out waiting for readiness (${state:-unknown}/${status:-unknown})" >&2
+      return 1
+    fi
   done
 }
 

@@ -4,6 +4,10 @@ set -euo pipefail
 environment=${1:?usage: deploy-remote.sh <prod|staging> <commit-sha> <archive>}
 release_sha=${2:?usage: deploy-remote.sh <prod|staging> <commit-sha> <archive>}
 archive=${3:?usage: deploy-remote.sh <prod|staging> <commit-sha> <archive>}
+mode=${4-}
+if [[ -n "$mode" && ( "$environment" != prod || "$mode" != --require-current-main ) ]]; then
+  exit 64
+fi
 
 if [[ ! "$release_sha" =~ ^[0-9a-f]{40}$ ]]; then
   echo "release SHA must be a 40-character lowercase Git commit ID" >&2
@@ -264,6 +268,24 @@ chmod 0644 -- "$lavalink_config"
 if ! compose "$release_dir" "$release_sha" build; then
   echo "new release build failed; active release was not changed" >&2
   exit 1
+fi
+
+if [[ "$mode" == --require-current-main ]]; then
+  # An auto release that was superseded during a lengthy build must not cut over.
+  marker=/etc/ayla-release/auto-enabled
+  if [[ ! -f "$marker" || -L "$marker" ]] ||
+     [[ $(stat -c '%u:%a' "$marker") != 0:600 || $(<"$marker") != enabled ]]; then
+    echo "automatic releases disabled before activation" >&2
+    exit 77
+  fi
+  ref=$(timeout 12 env GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 \
+    git -c http.followRedirects=false ls-remote --exit-code \
+    https://github.com/MSN-Afterlife/ayla.git refs/heads/main) || exit 74
+  [[ "$ref" =~ ^[a-f0-9]{40}$'\t'refs/heads/main$ ]] || exit 74
+  if [[ "$ref" != "$release_sha"$'\t'refs/heads/main ]]; then
+    echo "automatic release superseded before activation" >&2
+    exit 78
+  fi
 fi
 
 if ! compose "$release_dir" "$release_sha" up --detach --no-build --remove-orphans; then

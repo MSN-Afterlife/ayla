@@ -101,12 +101,33 @@ class SharedWalletRollout(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(xp.get_guild_profile(OLD, USER, "User").xp, 200)
         self.assertEqual(xp.get_global_profile(USER, "User").xp, 200 + earned)
 
+    async def test_slash_rank_defaults_to_current_guild_and_can_show_global(self):
+        xp = LevelService(self.settings)
+        xp.add_xp(OLD, USER, "User", 200)
+        command = self.bot.tree.get_command("rank")
+        self.assertIsNotNone(command)
+        scope = next(param for param in command.parameters if param.name == "escopo")
+        self.assertFalse(scope.required)
+        self.assertEqual([choice.value for choice in scope.choices], ["local", "global"])
+        interaction = SimpleNamespace(
+            guild=guild(NEW), user=user(USER, NEW),
+            response=SimpleNamespace(defer=AsyncMock()),
+            followup=SimpleNamespace(send=AsyncMock()),
+        )
+        with patch("bot.commands.levels.build_level_card", new_callable=AsyncMock) as card:
+            await command.callback(interaction)
+            self.assertEqual(card.await_args.args[1].xp, 0)
+            self.assertIn("Rank local", card.await_args.args[2])
+            await command.callback(interaction, next(c for c in scope.choices if c.value == "global"))
+            self.assertEqual(card.await_args.args[1].xp, 200)
+            self.assertEqual(card.await_args.args[2], "Rank global")
+
     async def test_sync_preserves_existing_and_limits_new_commands(self):
         with patch.object(type(self.bot), "guilds", [guild(OLD), guild(EXISTING), guild(NEW), guild(UNKNOWN)]), patch.object(self.bot.tree, "sync", AsyncMock(return_value=[])) as sync:
             await _sync_slash_commands(self.bot)
             self.assertEqual([c.kwargs["guild"].id for c in sync.await_args_list], [OLD, EXISTING, NEW])
         names = lambda gid: {c.name for c in self.bot.tree.get_commands(guild=guild(gid))}
-        self.assertTrue({"saldo","daily","pagar","rankglobal"} <= names(NEW))
+        self.assertTrue({"saldo","daily","pagar","rank","rankglobal"} <= names(NEW))
         self.assertNotIn("dailyconfig", names(NEW))
         self.assertIn("dailyconfig", names(OLD))
         self.assertIn("dailyconfig", names(EXISTING))

@@ -28,6 +28,10 @@ def setup_minecraft_commands(bot: commands.Bot, store: MinecraftIdentityStore) -
     async def minecraft_status_prefix(ctx: commands.Context) -> None:
         await _status(ctx, store)
 
+    bot.tree.add_command(build_minecraft_slash_group(store))
+
+
+def build_minecraft_slash_group(store: MinecraftIdentityStore) -> app_commands.Group:
     group = app_commands.Group(name="minecraft", description="Vinculacao da conta Minecraft")
 
     @group.command(name="link", description="Vincula um codigo Minecraft a sua conta Discord")
@@ -39,7 +43,7 @@ def setup_minecraft_commands(bot: commands.Bot, store: MinecraftIdentityStore) -
     async def minecraft_status_slash(interaction: discord.Interaction) -> None:
         await _status(interaction, store)
 
-    bot.tree.add_command(group)
+    return group
 
 
 async def _link(target, store: MinecraftIdentityStore, code: str) -> None:

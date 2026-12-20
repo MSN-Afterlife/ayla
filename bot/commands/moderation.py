@@ -14,7 +14,6 @@ from bot.services.moderation_service import (
     format_duration,
     parse_duration,
 )
-from bot.services.staging_rbac import staging_app_command_check, staging_prefix_check
 
 
 ACTION_LABELS = {
@@ -43,8 +42,9 @@ def setup_moderation_commands(
     bot._moderation_embeds = embeds
 
     @bot.hybrid_command(name="ban", aliases=["banir"], description="Bane um usuario do servidor.")
-    @commands.check(staging_prefix_check("ban_members"))
-    @app_commands.default_permissions(ban_members=True)
+    @commands.guild_only()
+    @commands.has_guild_permissions(administrator=True)
+    @app_commands.default_permissions(administrator=True)
     @app_commands.describe(
         usuario="Membro ou usuario a ser banido.",
         apagar_dias="Quantidade de dias de mensagens para apagar (0 a 7).",
@@ -113,7 +113,7 @@ def setup_moderation_commands(
 
     @bot.tree.command(name="bansilence", description="Bane sem enviar DM ou anunciar no canal.")
     @app_commands.guild_only()
-    @app_commands.default_permissions(ban_members=True)
+    @app_commands.default_permissions(administrator=True)
     @app_commands.describe(usuario="Selecione o @ do usuário.", usuario_id="ID do usuário, se não usar o @.", motivo="Motivo para o registro da moderação.")
     async def bansilence_command(
         interaction: discord.Interaction,
@@ -122,7 +122,7 @@ def setup_moderation_commands(
         motivo: str = "Sem motivo informado",
     ) -> None:
         guild, actor = interaction.guild, interaction.user
-        if guild is None or not isinstance(actor, discord.Member) or not actor.guild_permissions.ban_members:
+        if guild is None or not isinstance(actor, discord.Member) or getattr(actor.guild, "id", None) != guild.id or not actor.guild_permissions.administrator:
             await interaction.response.send_message("Você não tem permissão para banir.", ephemeral=True)
             return
         if (usuario is None) == (usuario_id is None):
@@ -174,8 +174,9 @@ def setup_moderation_commands(
         await interaction.followup.send(f"Banimento silencioso aplicado. Caso #{case.id}.", ephemeral=True)
 
     @bot.hybrid_command(name="unban", aliases=["desbanir"], description="Remove o banimento de um usuario pelo ID.")
-    @commands.check(staging_prefix_check("ban_members"))
-    @app_commands.default_permissions(ban_members=True)
+    @commands.guild_only()
+    @commands.has_guild_permissions(administrator=True)
+    @app_commands.default_permissions(administrator=True)
     @app_commands.describe(usuario_id="ID do usuario banido.", motivo="Motivo do desbanimento.")
     async def unban_command(
         ctx: commands.Context,
@@ -224,8 +225,9 @@ def setup_moderation_commands(
         await _send_member_moderation_response(ctx, service, embeds, "unban", context, user)
 
     @bot.hybrid_command(name="kick", aliases=["expulsar"], description="Expulsa um membro do servidor.")
-    @commands.check(staging_prefix_check("kick_members"))
-    @app_commands.default_permissions(kick_members=True)
+    @commands.guild_only()
+    @commands.has_guild_permissions(administrator=True)
+    @app_commands.default_permissions(administrator=True)
     @app_commands.describe(membro="Membro a ser expulso.", motivo="Motivo da expulsao.")
     async def kick_command(
         ctx: commands.Context,
@@ -272,8 +274,9 @@ def setup_moderation_commands(
         await _send_member_moderation_response(ctx, service, embeds, "kick", context, membro)
 
     @bot.hybrid_command(name="mute", aliases=["timeout", "silenciar"], description="Silencia um membro por tempo determinado.")
-    @commands.check(staging_prefix_check("moderate_members"))
-    @app_commands.default_permissions(moderate_members=True)
+    @commands.guild_only()
+    @commands.has_guild_permissions(administrator=True)
+    @app_commands.default_permissions(administrator=True)
     @app_commands.describe(
         membro="Membro a ser silenciado.",
         duracao="Duracao (ex: 10m, 2h, 7d, 1h30m - maximo 28d).",
@@ -333,8 +336,9 @@ def setup_moderation_commands(
         await _send_member_moderation_response(ctx, service, embeds, "mute", context, membro)
 
     @bot.hybrid_command(name="unmute", aliases=["untimeout", "dessilenciar"], description="Remove o silenciamento de um membro.")
-    @commands.check(staging_prefix_check("moderate_members"))
-    @app_commands.default_permissions(moderate_members=True)
+    @commands.guild_only()
+    @commands.has_guild_permissions(administrator=True)
+    @app_commands.default_permissions(administrator=True)
     @app_commands.describe(membro="Membro para remover o silenciamento.", motivo="Motivo da remocao.")
     async def unmute_command(
         ctx: commands.Context,
@@ -380,8 +384,9 @@ def setup_moderation_commands(
         await _send_member_moderation_response(ctx, service, embeds, "unmute", context, membro)
 
     @bot.hybrid_command(name="warn", aliases=["advertir"], description="Aplica uma advertencia persistente a um membro.")
-    @commands.check(staging_prefix_check("moderate_members"))
-    @app_commands.default_permissions(moderate_members=True)
+    @commands.guild_only()
+    @commands.has_guild_permissions(administrator=True)
+    @app_commands.default_permissions(administrator=True)
     @app_commands.describe(membro="Membro a ser advertido.", motivo="Motivo da advertencia.")
     async def warn_command(
         ctx: commands.Context,
@@ -419,8 +424,9 @@ def setup_moderation_commands(
         await _send_member_moderation_response(ctx, service, embeds, "warn", context, membro)
 
     @bot.hybrid_command(name="historico", aliases=["warns", "warnings", "casos"], description="Mostra o historico de moderacao de um membro.")
-    @commands.check(staging_prefix_check("moderate_members"))
-    @app_commands.default_permissions(moderate_members=True)
+    @commands.guild_only()
+    @commands.has_guild_permissions(administrator=True)
+    @app_commands.default_permissions(administrator=True)
     @app_commands.describe(membro="Membro para consultar o historico.")
     async def history_command(ctx: commands.Context, membro: discord.User) -> None:
         if not ctx.guild:
@@ -453,8 +459,9 @@ def setup_moderation_commands(
         await _reply(ctx, embed=embed)
 
     @bot.hybrid_command(name="removerwarn", aliases=["delwarn"], description="Remove uma advertencia especifica pelo ID do caso.")
-    @commands.check(staging_prefix_check("moderate_members"))
-    @app_commands.default_permissions(moderate_members=True)
+    @commands.guild_only()
+    @commands.has_guild_permissions(administrator=True)
+    @app_commands.default_permissions(administrator=True)
     @app_commands.describe(caso_id="ID numerico do caso de advertencia.")
     async def remove_warn_command(ctx: commands.Context, caso_id: int) -> None:
         if not ctx.guild:
@@ -467,8 +474,9 @@ def setup_moderation_commands(
         await _reply(ctx, f"Advertencia `#{caso_id}` removida com sucesso.")
 
     @bot.hybrid_command(name="limparwarns", aliases=["clearwarns"], description="Limpa todas as advertencias ativas de um membro.")
-    @commands.check(staging_prefix_check("moderate_members"))
-    @app_commands.default_permissions(moderate_members=True)
+    @commands.guild_only()
+    @commands.has_guild_permissions(administrator=True)
+    @app_commands.default_permissions(administrator=True)
     @app_commands.describe(membro="Membro que tera as advertencias limpas.")
     async def clear_warns_command(ctx: commands.Context, membro: discord.User) -> None:
         if not ctx.guild:
@@ -478,8 +486,9 @@ def setup_moderation_commands(
         await _reply(ctx, f"**{cleared}** advertencia(s) ativa(s) removida(s) de {membro.mention}.")
 
     @bot.hybrid_command(name="purge", aliases=["limpar", "apagar"], description="Apaga mensagens recentes do canal.")
-    @commands.check(staging_prefix_check("manage_messages"))
-    @app_commands.default_permissions(manage_messages=True)
+    @commands.guild_only()
+    @commands.has_guild_permissions(administrator=True)
+    @app_commands.default_permissions(administrator=True)
     @app_commands.describe(
         quantidade="Quantidade de mensagens para apagar (1 a 100).",
         membro="Opcional: apaga apenas mensagens enviadas por este membro.",
@@ -489,7 +498,7 @@ def setup_moderation_commands(
         quantidade: int,
         membro: discord.Member | None = None,
     ) -> None:
-        if not ctx.guild or not isinstance(ctx.channel, (discord.TextChannel, discord.Thread)):
+        if not ctx.guild or not isinstance(ctx.channel, (discord.TextChannel, discord.Thread)) or ctx.channel.guild.id != ctx.guild.id:
             await _reply(ctx, "Esse comando funciona em canais de texto do servidor.", ephemeral=True)
             return
         if not (1 <= quantidade <= 100):
@@ -529,8 +538,9 @@ def setup_moderation_commands(
             await ctx.channel.send(embed=embed, delete_after=5)
 
     @bot.hybrid_command(name="slowmode", aliases=["modolento"], description="Define o modo lento de um canal em segundos.")
-    @commands.check(staging_prefix_check("manage_channels"))
-    @app_commands.default_permissions(manage_channels=True)
+    @commands.guild_only()
+    @commands.has_guild_permissions(administrator=True)
+    @app_commands.default_permissions(administrator=True)
     @app_commands.describe(segundos="Intervalo entre mensagens (0 para desativar, max 21600).", canal="Canal alvo (padrao: atual).")
     async def slowmode_command(
         ctx: commands.Context,
@@ -541,7 +551,7 @@ def setup_moderation_commands(
             await _reply(ctx, "Esse comando so pode ser usado dentro de um servidor.", ephemeral=True)
             return
         target = canal or ctx.channel
-        if not isinstance(target, discord.TextChannel):
+        if not isinstance(target, discord.TextChannel) or target.guild.id != ctx.guild.id:
             await _reply(ctx, "Selecione um canal de texto valido.", ephemeral=True)
             return
         if not (0 <= segundos <= 21600):
@@ -560,8 +570,9 @@ def setup_moderation_commands(
             await _reply(ctx, f"Modo lento de {target.mention} definido para **{segundos}s**.")
 
     @bot.hybrid_command(name="lock", aliases=["trancar"], description="Bloqueia o envio de mensagens para @everyone no canal.")
-    @commands.check(staging_prefix_check("manage_channels"))
-    @app_commands.default_permissions(manage_channels=True)
+    @commands.guild_only()
+    @commands.has_guild_permissions(administrator=True)
+    @app_commands.default_permissions(administrator=True)
     @app_commands.describe(canal="Canal a ser trancado (padrao: atual).", motivo="Motivo do bloqueio.")
     async def lock_command(
         ctx: commands.Context,
@@ -572,8 +583,9 @@ def setup_moderation_commands(
         await _set_channel_lock(ctx, canal, locked=True, motivo=motivo)
 
     @bot.hybrid_command(name="unlock", aliases=["destrancar"], description="Libera o envio de mensagens para @everyone no canal.")
-    @commands.check(staging_prefix_check("manage_channels"))
-    @app_commands.default_permissions(manage_channels=True)
+    @commands.guild_only()
+    @commands.has_guild_permissions(administrator=True)
+    @app_commands.default_permissions(administrator=True)
     @app_commands.describe(canal="Canal a ser destrancado (padrao: atual).", motivo="Motivo da liberacao.")
     async def unlock_command(
         ctx: commands.Context,
@@ -583,20 +595,23 @@ def setup_moderation_commands(
     ) -> None:
         await _set_channel_lock(ctx, canal, locked=False, motivo=motivo)
 
-    modconfig = app_commands.Group(name="modconfig", description="Configuracoes de moderacao do servidor.")
+    modconfig = app_commands.Group(name="modconfig", description="Configuracoes de moderacao do servidor.", guild_only=True, default_permissions=discord.Permissions(administrator=True))
 
     @modconfig.command(name="canal", description="Define o canal de logs de moderacao.")
-    @app_commands.check(staging_app_command_check("manage_guild"))
+    @app_commands.checks.has_permissions(administrator=True)
     @app_commands.describe(canal="Canal que recebera os logs de moderacao.")
     async def modconfig_channel(interaction: discord.Interaction, canal: discord.TextChannel) -> None:
         if not interaction.guild:
             await interaction.response.send_message("Esse comando precisa ser usado dentro de um servidor.", ephemeral=True)
             return
+        if canal.guild.id != interaction.guild.id:
+            await interaction.response.send_message("Escolha um canal deste servidor.", ephemeral=True)
+            return
         service.set_log_channel_id(interaction.guild.id, canal.id)
         await interaction.response.send_message(f"Canal de logs de moderacao definido para {canal.mention}.", ephemeral=True)
 
     @modconfig.command(name="status", description="Mostra o canal de logs de moderacao configurado.")
-    @app_commands.check(staging_app_command_check("manage_guild"))
+    @app_commands.checks.has_permissions(administrator=True)
     async def modconfig_status(interaction: discord.Interaction) -> None:
         if not interaction.guild:
             await interaction.response.send_message("Esse comando precisa ser usado dentro de um servidor.", ephemeral=True)
@@ -608,7 +623,7 @@ def setup_moderation_commands(
         await interaction.response.send_message("Nenhum canal de logs de moderacao configurado.", ephemeral=True)
 
     @modconfig.command(name="limpar", description="Remove o canal de logs de moderacao.")
-    @app_commands.check(staging_app_command_check("manage_guild"))
+    @app_commands.checks.has_permissions(administrator=True)
     async def modconfig_clear(interaction: discord.Interaction) -> None:
         if not interaction.guild:
             await interaction.response.send_message("Esse comando precisa ser usado dentro de um servidor.", ephemeral=True)
@@ -631,7 +646,7 @@ async def _set_channel_lock(
         await _reply(ctx, "Esse comando so pode ser usado dentro de um servidor.", ephemeral=True)
         return
     target = canal or ctx.channel
-    if not isinstance(target, discord.TextChannel):
+    if not isinstance(target, discord.TextChannel) or target.guild.id != ctx.guild.id:
         await _reply(ctx, "Selecione um canal de texto valido.", ephemeral=True)
         return
 
@@ -659,6 +674,8 @@ def _check_hierarchy(
     target: discord.Member,
     bot_user: discord.ClientUser | None,
 ) -> str | None:
+    if getattr(getattr(actor, "guild", None), "id", None) != guild.id or getattr(getattr(target, "guild", None), "id", None) != guild.id:
+        return "A pessoa selecionada precisa estar neste servidor."
     if target.id == actor.id:
         return "Voce nao pode aplicar essa acao em si mesmo."
     if bot_user and target.id == bot_user.id:

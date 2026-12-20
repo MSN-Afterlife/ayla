@@ -7,6 +7,11 @@ ONBOARD_COMMANDS = frozenset({
     "highlow", "21", "cartaalta", "apostar", "level", "leaderboard",
     "levelglobal", "leaderboardglobal", "rankglobal", "rank",
 })
+LOCAL_ADMIN_COMMANDS = frozenset({
+    "statusgeral", "ban", "bansilence", "unban", "kick", "mute", "unmute",
+    "warn", "historico", "removerwarn", "limparwarns", "purge", "slowmode",
+    "lock", "unlock", "modconfig",
+})
 DM_READ_COMMANDS = frozenset({"saldo", "levelglobal", "leaderboardglobal"})
 
 
@@ -23,6 +28,8 @@ def guild_mode(settings: Settings, guild_id: int | None) -> str:
 
 
 def command_allowed(settings: Settings, guild_id: int | None, command: str) -> bool:
+    if command in LOCAL_ADMIN_COMMANDS:
+        return guild_id is not None
     mode = guild_mode(settings, guild_id)
     return (
         mode == "legacy"

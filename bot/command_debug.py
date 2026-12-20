@@ -106,7 +106,10 @@ def setup_command_debug(bot: commands.Bot) -> None:
                 traceback="".join(traceback.format_exception(type(error), error, error.__traceback__)),
             )
 
-        message = f"Esse comando falhou. Referencia: {error_id}"
+        if isinstance(error, app_commands.MissingPermissions):
+            message = "Você não tem permissão para usar esse comando."
+        else:
+            message = f"Esse comando falhou. Referencia: {error_id}"
         if interaction.response.is_done():
             await interaction.followup.send(message, ephemeral=True)
         else:

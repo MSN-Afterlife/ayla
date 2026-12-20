@@ -8,22 +8,48 @@ sha=$2
 state=/etc/ayla-release
 unit="ayla-release@$sha.service"
 request="$state/request-$sha"
+main_ref=refs/heads/main
+repo=https://github.com/MSN-Afterlife/ayla.git
+superseded="$state/superseded-$sha"
+auto_enabled() {
+    [[ -f "$state/auto-enabled" && ! -L "$state/auto-enabled" ]] &&
+        [[ $(/usr/bin/stat -c '%u:%a' "$state/auto-enabled") == 0:600 ]] &&
+        [[ $(<"$state/auto-enabled") == enabled ]]
+}
+main_head() {
+    local ref
+    ref=$(/usr/bin/timeout 12 /usr/bin/env GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 \
+        /usr/bin/git -c http.followRedirects=false ls-remote --exit-code "$repo" "$main_ref") || return 1
+    [[ "$ref" =~ ^([a-f0-9]{40})$'\t'refs/heads/main$ ]] || return 1
+    printf '%s\n' "${BASH_REMATCH[1]}"
+}
 command_approved() {
     local pinned
     [[ -f "$state/approved-sha" && ! -L "$state/approved-sha" ]] || return 1
     pinned=$(<"$state/approved-sha")
     [[ "$pinned" == "$sha" ]]
 }
+runtime_matches() {
+    local revision="$1" path live expected audio
+    path=$(/usr/bin/readlink -f /opt/ayla/prod/current) || return 1
+    live=$(/usr/bin/docker inspect --format '{{.Config.Image}} {{.State.Health.Status}}' ayla-prod-bot ayla-prod-site-api) || return 1
+    expected=$(printf '%s\n%s' "ayla-bot:prod-$revision healthy" "ayla-site-api:prod-$revision healthy")
+    audio=$(/usr/bin/docker inspect --format '{{.State.Health.Status}}' ayla-prod-lavalink) || return 1
+    [[ "$path" == "/opt/ayla/prod/releases/$revision" && "$live" == "$expected" && "$audio" == healthy ]]
+}
+acknowledge_env() {
+    if [[ -z "$env_fingerprint" ]] || ! runtime_matches "$sha"; then return 0; fi
+    if ! "$receipt_helper" record "$env_fingerprint"; then
+        echo 'Production env receipt not recorded; the watcher will check again.' >&2
+    fi
+}
 case "$verb" in
     status)
+        if [[ -f "$superseded" ]]; then printf '%s\n' RELEASE_SUPERSEDED; exit 0; fi
         read_status=$(/usr/bin/systemctl show --property=ActiveState --value "$unit")
         case "$read_status" in
             active)
-                path=$(/usr/bin/readlink -f /opt/ayla/prod/current || true)
-                live=$(/usr/bin/docker inspect --format '{{.Config.Image}} {{.State.Health.Status}}' ayla-prod-bot ayla-prod-site-api 2>/dev/null || true)
-                expected=$(printf '%s\n%s' "ayla-bot:prod-$sha healthy" "ayla-site-api:prod-$sha healthy")
-                audio=$(/usr/bin/docker inspect --format '{{.State.Health.Status}}' ayla-prod-lavalink 2>/dev/null || true)
-                if [[ -f "$request" && "$path" == "/opt/ayla/prod/releases/$sha" && "$live" == "$expected" && "$audio" == healthy ]]; then
+                if [[ -f "$request" ]] && runtime_matches "$sha" 2>/dev/null; then
                     printf '%s\n' RELEASE_SUCCEEDED
                 else
                     printf '%s\n' RELEASE_FAILED
@@ -33,15 +59,26 @@ case "$verb" in
             *) printf '%s\n' RELEASE_PENDING ;;
         esac
         ;;
-    deploy)
+    deploy|autodeploy)
         exec 8>"$state/dispatch.lock"
         /usr/bin/flock -x 8
-        if ! command_approved; then printf '%s\n' RELEASE_NOT_AUTHORIZED >&2; exit 77; fi
+        if [[ "$verb" == autodeploy ]]; then
+            if ! auto_enabled; then printf '%s\n' RELEASE_AUTO_DISABLED; exit 0; fi
+            if [[ -e "$state/approved-sha" || -L "$state/approved-sha" ]]; then
+                printf '%s\n' RELEASE_BUSY
+                exit 0
+            fi
+            head=$(main_head) || exit 74
+            if [[ "$head" != "$sha" ]]; then printf '%s\n' RELEASE_SUPERSEDED; exit 0; fi
+            if [[ -f "$request" ]]; then printf '%s\n' RELEASE_ALREADY_REQUESTED; exit 0; fi
+        else
+            if ! command_approved; then printf '%s\n' RELEASE_NOT_AUTHORIZED >&2; exit 77; fi
+        fi
         if [[ -e "$request" || -L "$request" || $(/usr/bin/systemctl show --property=ActiveState --value "$unit") != inactive ]]; then
             printf '%s\n' RELEASE_ALREADY_REQUESTED >&2
             exit 76
         fi
-        : > "$request"
+        printf '%s\n' "$verb" > "$request"
         if ! /usr/bin/systemctl start --no-block "$unit"; then
             # Keep the marker if dispatch outcome is uncertain; an operator must investigate.
             printf '%s\n' RELEASE_DISPATCH_FAILED >&2
@@ -51,8 +88,36 @@ case "$verb" in
         ;;
     run)
         exec 9>"$state/deploy.lock"
-        /usr/bin/flock -n 9 || exit 75
-        [[ -f "$request" ]] && command_approved || exit 77
+        /usr/bin/flock -w 120 9 || exit 75
+        # The environment reconciler uses this same inode. Hold the lock until
+        # the activation is healthy or rollback has finished, including manual releases.
+        production_lock=/opt/ayla/locks/prod.lock
+        [[ -f "$production_lock" && ! -L "$production_lock" ]] || exit 74
+        [[ $(/usr/bin/readlink -f "$production_lock") == "$production_lock" ]] || exit 74
+        exec 7<"$production_lock"
+        /usr/bin/flock -w 120 7 || exit 75
+        [[ -f "$request" && ! -L "$request" ]] || exit 77
+        mode=$(<"$request")
+        case "$mode" in
+            autodeploy)
+                auto_enabled || exit 77
+                active_path=$(/usr/bin/readlink -f /opt/ayla/prod/current) || exit 74
+                active_sha=${active_path##*/}
+                [[ "$active_sha" =~ ^[a-f0-9]{40}$ && "$active_path" == "/opt/ayla/prod/releases/$active_sha" ]] || exit 74
+                if ! runtime_matches "$active_sha"; then
+                    echo 'Automatic activation requires a healthy, consistent current release.' >&2
+                    exit 74
+                fi
+                ;;
+            deploy|'') command_approved || exit 77 ;;
+            *) exit 77 ;;
+        esac
+        receipt_helper=/usr/local/libexec/ayla-env-receipt
+        env_fingerprint=
+        if [[ -x "$receipt_helper" && ! -L "$receipt_helper" ]] &&
+           [[ $(/usr/bin/stat -c '%u:%a' "$receipt_helper") == 0:700 ]]; then
+            env_fingerprint=$("$receipt_helper" capture) || env_fingerprint=
+        fi
         tmp=$(/usr/bin/mktemp -d /var/tmp/ayla-release.XXXXXXXX)
         export HOME="$tmp" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0
         archive="/tmp/ayla-$sha.tar.gz"
@@ -63,8 +128,12 @@ case "$verb" in
         }
         trap cleanup EXIT
         /usr/bin/git init --quiet --bare "$tmp/release.git"
-        /usr/bin/git -C "$tmp/release.git" -c http.followRedirects=false fetch --quiet --depth=1 --no-tags https://github.com/MSN-Afterlife/ayla.git refs/heads/main
-        [[ $(/usr/bin/git -C "$tmp/release.git" rev-parse --verify 'FETCH_HEAD^{commit}') == "$sha" ]] || exit 77
+        /usr/bin/git -C "$tmp/release.git" -c http.followRedirects=false fetch --quiet --depth=1 --no-tags "$repo" "$main_ref"
+        head=$(/usr/bin/git -C "$tmp/release.git" rev-parse --verify 'FETCH_HEAD^{commit}')
+        if [[ "$head" != "$sha" ]]; then
+            if [[ "$mode" == autodeploy ]]; then : > "$superseded"; exit 0; fi
+            exit 77
+        fi
         /usr/bin/git -C "$tmp/release.git" ls-tree -rz --name-only "$sha" > "$tmp/paths"
         paths=()
         while IFS= read -r -d '' path; do
@@ -75,9 +144,18 @@ case "$verb" in
         GIT_LITERAL_PATHSPECS=1 /usr/bin/git -C "$tmp/release.git" archive --format=tar.gz --output="$tmp/release.tar.gz" "$sha" -- "${paths[@]}"
         /usr/bin/ln -T -- "$tmp/release.tar.gz" "$archive"
         linked=true
+        if [[ "$mode" == autodeploy ]]; then
+            auto_enabled || exit 77
+            result=0
+            /usr/bin/bash /usr/local/libexec/ayla-release-engine prod "$sha" "$archive" --require-current-main || result=$?
+            if [[ "$result" == 78 ]]; then : > "$superseded"; exit 0; fi
+            if [[ "$result" == 0 ]]; then acknowledge_env; fi
+            exit "$result"
+        fi
         command_approved || exit 77
         /usr/bin/rm -- "$state/approved-sha"
         /usr/bin/bash /usr/local/libexec/ayla-release-engine prod "$sha" "$archive"
+        acknowledge_env
         ;;
     *) exit 64 ;;
 esac

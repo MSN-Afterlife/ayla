@@ -1,6 +1,10 @@
 name: Deploy production
 
 on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
     inputs:
       operation:
@@ -16,14 +20,50 @@ on:
 
 permissions: {}
 
-concurrency:
-  group: ayla-production-deploy
-  cancel-in-progress: false
-
 jobs:
+  release-checks:
+    name: Ayla production readiness
+    if: github.event_name != 'workflow_dispatch' || inputs.operation != 'validate'
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Check out the exact event revision
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Validate release scripts and build the runtime
+        run: |
+          set -euo pipefail
+          bash -n deploy/contabo-release/ayla-release-gate
+          bash -n deploy/contabo-release/ayla-release-ssh
+          bash -n scripts/deploy-remote.sh
+          docker build --tag ayla-ci:test .
+      - name: Verify release safety, guild isolation, rank and wallet
+        run: |
+          set -euo pipefail
+          for suite in test_contabo_auto_release.py test_guild_rollout_shared.py; do
+            docker run --rm --network none --read-only --tmpfs /tmp:rw,nosuid,nodev,size=128m \
+              --mount "type=bind,src=$GITHUB_WORKSPACE/tests,dst=/app/tests,readonly" \
+              --mount "type=bind,src=$GITHUB_WORKSPACE/deploy,dst=/app/deploy,readonly" \
+              --entrypoint python3 -w /tmp -e PYTHONPATH=/app -e PYTHONDONTWRITEBYTECODE=1 ayla-ci:test \
+              -m unittest discover -s /app/tests -p "$suite" -v
+          done
+
   deploy:
     name: Deploy approved main revision through Contabo tunnel
-    if: github.repository == 'MSN-Afterlife/ayla' && github.ref == 'refs/heads/main'
+    needs: release-checks
+    if: >-
+      always() && !cancelled() &&
+      github.repository == 'MSN-Afterlife/ayla' && github.ref == 'refs/heads/main' &&
+      ((github.event_name == 'push' && needs.release-checks.result == 'success') ||
+      (github.event_name == 'workflow_dispatch' &&
+      ((inputs.operation == 'validate' && needs.release-checks.result == 'skipped') ||
+      (inputs.operation == 'deploy' && needs.release-checks.result == 'success'))))
+    concurrency:
+      group: ayla-production-deploy
+      cancel-in-progress: false
     runs-on: ubuntu-24.04
     timeout-minutes: 32
     environment: production
@@ -48,7 +88,7 @@ jobs:
           chmod 0700 "$RUNNER_TEMP/ayla-release-cloudflared"
       - name: Request the approved deployment and await health
         env:
-          RELEASE_OPERATION: ${{ inputs.operation }}
+          RELEASE_OPERATION: ${{ github.event_name == 'push' && 'auto' || inputs.operation }}
           TUNNEL_SERVICE_TOKEN_ID: ${{ secrets.AYLA_RELEASE_ACCESS_CLIENT_ID }}
           TUNNEL_SERVICE_TOKEN_SECRET: ${{ secrets.AYLA_RELEASE_ACCESS_CLIENT_SECRET }}
           RELEASE_SSH_KEY: ${{ secrets.AYLA_RELEASE_SSH_KEY }}
@@ -83,15 +123,35 @@ jobs:
               echo 'Private route validated; no release was requested.'
               exit 0
               ;;
-            deploy) ;;
+            deploy)
+              [[ "$(call_vps "deploy $GITHUB_SHA")" == RELEASE_QUEUED ]]
+              ;;
+            auto)
+              queued=false
+              retry_until=$((SECONDS + 120))
+              while (( SECONDS < retry_until )); do
+                reply="$(call_vps "autodeploy $GITHUB_SHA")" || {
+                  echo 'Automatic release request could not be confirmed. Check the host before retrying.' >&2
+                  exit 1
+                }
+                case "$reply" in
+                  RELEASE_QUEUED|RELEASE_ALREADY_REQUESTED) queued=true; break ;;
+                  RELEASE_SUPERSEDED) echo 'A newer main revision superseded this run.'; exit 0 ;;
+                  RELEASE_AUTO_DISABLED) echo 'Automatic activation is disabled on Contabo.'; exit 0 ;;
+                  RELEASE_BUSY) sleep 10 ;;
+                  *) echo 'Unexpected response to automatic release request.' >&2; exit 1 ;;
+                esac
+              done
+              [[ "$queued" == true ]] || { echo 'Manual release approval occupies the queue.' >&2; exit 1; }
+              ;;
             *) exit 64 ;;
           esac
-          [[ "$(call_vps "deploy $GITHUB_SHA")" == RELEASE_QUEUED ]]
           deadline=$((SECONDS + 27*60))
           while (( SECONDS < deadline )); do
             status="$(call_vps "status $GITHUB_SHA")" || { sleep 5; continue; }
             case "$status" in
               RELEASE_SUCCEEDED) echo 'The approved release passed the server health checks.'; exit 0 ;;
+              RELEASE_SUPERSEDED) echo 'A newer main revision superseded this run before activation.'; exit 0 ;;
               RELEASE_FAILED) echo 'The server reported deployment failure. Check the private journal and rollback health.' >&2; exit 1 ;;
               RELEASE_PENDING) sleep 5 ;;
               *) echo 'Unexpected deployment status.' >&2; exit 1 ;;

@@ -1,1 +1,1 @@
-ayla-release ALL=(root) NOPASSWD: /usr/local/libexec/ayla-release-gate ^(deploy|status)\ [a-f0-9]{40}$
+ayla-release ALL=(root) NOPASSWD: /usr/local/libexec/ayla-release-gate ^(deploy|autodeploy|status)\ [a-f0-9]{40}$

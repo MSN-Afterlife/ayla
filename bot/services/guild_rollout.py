@@ -5,7 +5,7 @@ from bot.config import Settings
 ONBOARD_COMMANDS = frozenset({
     "saldo", "daily", "pagar", "coinflip", "dado", "slots", "roleta",
     "highlow", "21", "cartaalta", "apostar", "level", "leaderboard",
-    "levelglobal", "leaderboardglobal", "rankglobal", "rank",
+    "levelglobal", "leaderboardglobal", "rankglobal", "rank", "statusgeral",
 })
 DM_READ_COMMANDS = frozenset({"saldo", "levelglobal", "leaderboardglobal"})
 

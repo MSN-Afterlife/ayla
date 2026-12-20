@@ -321,10 +321,10 @@ async def _sync_slash_commands(bot: commands.Bot) -> list[app_commands.AppComman
         synced = []
         for guild in bot.guilds:
             mode = guild_mode(bot._settings, guild.id)
-            if mode == "blocked" or guild.unavailable or guild.id in bot._rollout_synced_guilds:
+            if guild.unavailable or guild.id in bot._rollout_synced_guilds:
                 continue
             target = discord.Object(id=guild.id)
-            if mode == "onboard":
+            if mode in {"onboard", "blocked"}:
                 bot.tree.clear_commands(guild=target)
                 for command in bot.tree.get_commands():
                     if command_allowed(bot._settings, guild.id, command.name):

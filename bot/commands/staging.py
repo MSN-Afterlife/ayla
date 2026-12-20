@@ -4,12 +4,14 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from bot.commands.minecraft import build_minecraft_slash_group
 from bot.config import Settings
 from bot.services.migration_engine_client import MigrationEngineClient, MigrationEngineError
 from bot.services.staging_rbac import StagingRbacStore, is_discord_administrator, is_staging_operator
 
 
 UTC = timezone.utc
+MSN_MINECRAFT_AUTH_GUILD_ID = 1479617833083342920
 
 
 def setup_minecraft_auth_commands(
@@ -21,10 +23,11 @@ def setup_minecraft_auth_commands(
         settings.migration_engine_token,
         timeout_seconds=settings.migration_engine_timeout_seconds,
     )
-    group = bot.tree.get_command("minecraft")
-    if not isinstance(group, app_commands.Group):
-        group = app_commands.Group(name="minecraft", description="Comandos do Minecraft")
-        bot.tree.add_command(group)
+    store = getattr(bot, "_minecraft_identity_store", None)
+    group = (
+        build_minecraft_slash_group(store) if store is not None
+        else app_commands.Group(name="minecraft", description="Comandos do Minecraft")
+    )
     auth = app_commands.Group(name="auth", description="Controle da autenticacao Minecraft")
 
     @auth.command(name="status", description="Mostra se o bypass de autenticacao esta ativo")
@@ -52,6 +55,8 @@ def setup_minecraft_auth_commands(
         await _set_and_confirm(interaction, client, enabled=False)
 
     group.add_command(auth)
+    bot._restricted_minecraft_auth_group = group
+    bot.tree.add_command(group, guild=discord.Object(id=MSN_MINECRAFT_AUTH_GUILD_ID), override=True)
 
     staging = bot.tree.get_command("staging")
     if not isinstance(staging, app_commands.Group):
@@ -127,7 +132,11 @@ async def _set_and_confirm(target, client: MigrationEngineClient, *, enabled: bo
 
 
 async def _guard(interaction: discord.Interaction, rbac_store: StagingRbacStore | None = None) -> bool:
-    allowed = bool(rbac_store and interaction.guild and is_staging_operator(interaction.user, interaction.guild.id, rbac_store))
+    guild = interaction.guild
+    allowed = bool(
+        rbac_store and guild and guild.id == MSN_MINECRAFT_AUTH_GUILD_ID
+        and is_staging_operator(interaction.user, guild.id, rbac_store)
+    )
     if not allowed:
         await _reply(interaction, "Voce precisa ser administrador do Discord ou possuir um cargo autorizado para controlar a autenticacao do Minecraft.")
         return False
@@ -177,7 +186,9 @@ class _MinecraftAuthBypassView(discord.ui.View):
             await _reply(interaction, "Este controle expirou. Rode o comando novamente.")
             return False
         if self.rbac_store is not None:
-            if not interaction.guild or not is_staging_operator(interaction.user, self.guild_id or interaction.guild.id, self.rbac_store):
+            if (not interaction.guild or interaction.guild.id != MSN_MINECRAFT_AUTH_GUILD_ID
+                or self.guild_id != interaction.guild.id
+                or not is_staging_operator(interaction.user, interaction.guild.id, self.rbac_store)):
                 await _reply(interaction, "Sua autorizacao para esta acao foi removida.")
                 return False
         else:

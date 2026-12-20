@@ -75,12 +75,10 @@ class SharedWalletRollout(unittest.IsolatedAsyncioTestCase):
 
     async def test_new_admin_cannot_change_global_wallet_or_config(self):
         for guild_id, name in (
-            (NEW, "addmoney"), (NEW, "dailybot"), (NEW, "dailyconfig"), (NEW, "addxp"),
             (NEW, "perfil"), (UNKNOWN, "pagar"), (None, "pagar"),
         ):
             self.assertFalse(await self.bot.can_run(self.ctx(name, guild_id)))
         self.assertTrue(await self.bot.can_run(self.ctx("saldo", None)))
-        self.assertTrue(await self.bot.can_run(self.ctx("dailyconfig", OLD)))
         response = SimpleNamespace(is_done=lambda: False, send_message=AsyncMock())
         interaction = SimpleNamespace(guild_id=NEW, data={"name":"dailyconfig"}, response=response)
         self.assertFalse(await self.bot.tree.interaction_check(interaction))
@@ -122,6 +120,38 @@ class SharedWalletRollout(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(card.await_args.args[1].xp, 200)
             self.assertEqual(card.await_args.args[2], "Rank global")
 
+    async def test_retired_commands_and_aliases_are_not_registered(self):
+        from bot.services.guild_rollout import RETIRED_DISCORD_COMMANDS, command_allowed
+
+        for name in RETIRED_DISCORD_COMMANDS:
+            self.assertIsNone(self.bot.get_command(name))
+            self.assertIsNone(self.bot.tree.get_command(name))
+            self.assertFalse(command_allowed(self.settings, OLD, name))
+        for alias in ("configdaily", "dailymodo", "migracao", "anunciarayla", "announce",
+                      "embedjson", "avisofile", "salvaraviso", "lynstatus", "aylastatus", "botstatus"):
+            self.assertIsNone(self.bot.get_command(alias))
+        for surviving in ("daily", "saldo", "rank"):
+            self.assertIsNotNone(self.bot.tree.get_command(surviving))
+
+    async def test_minecraft_auth_only_registered_on_exact_msn_id_in_staging(self):
+        from bot.commands.staging import MSN_MINECRAFT_AUTH_GUILD_ID, _guard
+
+        self.assertIsNone(self.bot.tree.get_command("minecraft").get_command("auth"))
+        settings = replace(self.settings, environment="staging", guild_onboard_ids=frozenset(), guild_legacy_ids=frozenset())
+        stage = create_bot(settings)
+        self.assertIsNone(stage.tree.get_command("minecraft").get_command("auth"))
+        same_name_msn = guild(MSN_MINECRAFT_AUTH_GUILD_ID)
+        same_name_other = guild(EXISTING)
+        self.assertEqual(same_name_msn.name, same_name_other.name)
+        with patch.object(type(stage), "guilds", [same_name_msn, same_name_other]), patch.object(stage.tree, "sync", AsyncMock(return_value=[])):
+            await _sync_slash_commands(stage)
+        self.assertIsNotNone(stage.tree.get_command("minecraft", guild=same_name_msn).get_command("auth"))
+        self.assertIsNone(stage.tree.get_command("minecraft", guild=same_name_other).get_command("auth"))
+        response = SimpleNamespace(is_done=lambda: False, send_message=AsyncMock())
+        other = SimpleNamespace(guild=same_name_other, user=user(USER, EXISTING), response=response, followup=SimpleNamespace())
+        self.assertFalse(await _guard(other, stage._staging_rbac))
+        response.send_message.assert_awaited_once()
+
     async def test_sync_preserves_existing_and_limits_new_commands(self):
         with patch.object(type(self.bot), "guilds", [guild(OLD), guild(EXISTING), guild(NEW), guild(UNKNOWN)]), patch.object(self.bot.tree, "sync", AsyncMock(return_value=[])) as sync:
             await _sync_slash_commands(self.bot)
@@ -129,8 +159,8 @@ class SharedWalletRollout(unittest.IsolatedAsyncioTestCase):
         names = lambda gid: {c.name for c in self.bot.tree.get_commands(guild=guild(gid))}
         self.assertTrue({"saldo","daily","pagar","rank","rankglobal"} <= names(NEW))
         self.assertNotIn("dailyconfig", names(NEW))
-        self.assertIn("dailyconfig", names(OLD))
-        self.assertIn("dailyconfig", names(EXISTING))
+        self.assertNotIn("dailyconfig", names(OLD))
+        self.assertNotIn("dailyconfig", names(EXISTING))
         self.assertNotIn("rankglobal", names(OLD))
 
     async def test_primary_lookup_and_internal_stats_fail_closed(self):

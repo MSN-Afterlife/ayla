@@ -191,3 +191,15 @@ class EnvReceiptTest(unittest.TestCase):
         pointed.rename(self.baseline)
         self.baseline.chmod(0o666)
         self.assertFalse(self.receipt.record(value, self.env, self.state, self.uid))
+
+    def test_only_explicit_setgid_config_group_may_write_directory(self):
+        self.config.chmod(0o2770)
+        gid = self.config.stat().st_gid
+        self.assertEqual(self.env.stat().st_gid, gid)
+        with self.assertRaises(ValueError):
+            self.receipt.capture(self.env, self.uid, gid + 1)
+        value = self.receipt.capture(self.env, self.uid, gid)
+        self.assertTrue(self.receipt.record(value, self.env, self.state, self.uid, gid))
+        self.config.chmod(0o0770)
+        with self.assertRaises(ValueError):
+            self.receipt.capture(self.env, self.uid, gid)

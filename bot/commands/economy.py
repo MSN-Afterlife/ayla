@@ -10,6 +10,7 @@ from bot.services.economy_service import EconomyService
 from bot.services.economy_images import SYMBOLS
 from bot.services.economy_images import build_bet_card
 from bot.services.staging_rbac import staging_prefix_check
+from bot.services.guild_rollout import guild_mode
 
 
 DAILY_URL_SETTING = "daily_site_url"
@@ -46,7 +47,8 @@ def setup_economy_commands(bot: commands.Bot, settings: Settings) -> None:
 
     @bot.hybrid_command(name="daily", aliases=["diario"], description="Coleta seus winks diarios ou abre o site configurado.")
     async def daily(ctx: commands.Context) -> None:
-        if _get_daily_direct_claim_enabled(economy, settings):
+        new_guild = ctx.guild is not None and guild_mode(settings, ctx.guild.id) == "onboard"
+        if new_guild or _get_daily_direct_claim_enabled(economy, settings):
             claim = economy.claim_daily(ctx.author.id)
             profile = claim.profile
             if claim.remaining_seconds:

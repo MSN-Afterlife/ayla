@@ -89,6 +89,23 @@ def setup_level_commands(bot: commands.Bot, settings: Settings) -> None:
         file = await build_level_card(target, profile, "Rank global", interaction.guild)
         await interaction.followup.send(file=file)
 
+    @bot.tree.command(name="rank", description="Mostra seu rank neste servidor ou em toda a Ayla.")
+    @app_commands.guild_only()
+    @app_commands.describe(escopo="Neste servidor (padrão) ou em toda a Ayla.", member="Usuário para consultar.")
+    @app_commands.choices(escopo=[
+        app_commands.Choice(name="Local", value="local"),
+        app_commands.Choice(name="Global", value="global"),
+    ])
+    async def rank_slash(
+        interaction: discord.Interaction,
+        escopo: app_commands.Choice[str] | None = None,
+        member: discord.Member | None = None,
+    ) -> None:
+        if escopo is not None and escopo.value == "global":
+            await level_global_slash.callback(interaction, member)
+        else:
+            await level_slash.callback(interaction, member)
+
     if settings.guild_onboard_ids:
         bot.tree.add_command(app_commands.Command(
             name="rankglobal", description="Mostra seu rank global.", callback=level_global_slash.callback,

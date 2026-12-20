@@ -1,6 +1,8 @@
 name: Deploy production
 
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
     inputs:
       operation:
@@ -48,7 +50,7 @@ jobs:
           chmod 0700 "$RUNNER_TEMP/ayla-release-cloudflared"
       - name: Request the approved deployment and await health
         env:
-          RELEASE_OPERATION: ${{ inputs.operation }}
+          RELEASE_OPERATION: ${{ github.event_name == 'push' && 'auto' || inputs.operation }}
           TUNNEL_SERVICE_TOKEN_ID: ${{ secrets.AYLA_RELEASE_ACCESS_CLIENT_ID }}
           TUNNEL_SERVICE_TOKEN_SECRET: ${{ secrets.AYLA_RELEASE_ACCESS_CLIENT_SECRET }}
           RELEASE_SSH_KEY: ${{ secrets.AYLA_RELEASE_SSH_KEY }}
@@ -83,15 +85,35 @@ jobs:
               echo 'Private route validated; no release was requested.'
               exit 0
               ;;
-            deploy) ;;
+            deploy)
+              [[ "$(call_vps "deploy $GITHUB_SHA")" == RELEASE_QUEUED ]]
+              ;;
+            auto)
+              queued=false
+              retry_until=$((SECONDS + 120))
+              while (( SECONDS < retry_until )); do
+                reply="$(call_vps "autodeploy $GITHUB_SHA")" || {
+                  echo 'Automatic release request could not be confirmed. Check the host before retrying.' >&2
+                  exit 1
+                }
+                case "$reply" in
+                  RELEASE_QUEUED|RELEASE_ALREADY_REQUESTED) queued=true; break ;;
+                  RELEASE_SUPERSEDED) echo 'A newer main revision superseded this run.'; exit 0 ;;
+                  RELEASE_AUTO_DISABLED) echo 'Automatic activation is disabled on Contabo.'; exit 0 ;;
+                  RELEASE_BUSY) sleep 10 ;;
+                  *) echo 'Unexpected response to automatic release request.' >&2; exit 1 ;;
+                esac
+              done
+              [[ "$queued" == true ]] || { echo 'Manual release approval occupies the queue.' >&2; exit 1; }
+              ;;
             *) exit 64 ;;
           esac
-          [[ "$(call_vps "deploy $GITHUB_SHA")" == RELEASE_QUEUED ]]
           deadline=$((SECONDS + 27*60))
           while (( SECONDS < deadline )); do
             status="$(call_vps "status $GITHUB_SHA")" || { sleep 5; continue; }
             case "$status" in
               RELEASE_SUCCEEDED) echo 'The approved release passed the server health checks.'; exit 0 ;;
+              RELEASE_SUPERSEDED) echo 'A newer main revision superseded this run before activation.'; exit 0 ;;
               RELEASE_FAILED) echo 'The server reported deployment failure. Check the private journal and rollback health.' >&2; exit 1 ;;
               RELEASE_PENDING) sleep 5 ;;
               *) echo 'Unexpected deployment status.' >&2; exit 1 ;;

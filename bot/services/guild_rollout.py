@@ -2,6 +2,12 @@
 
 from bot.config import Settings
 
+RETIRED_DISCORD_COMMANDS = frozenset({
+    "dailyconfig", "dailybot", "addxp", "migration", "authdev", "musiccheck", "aviso",
+    "avisoayla", "avisojson", "avisoimportar", "avisomodelo", "chatconfig", "statusgeral", "addmoney",
+})
+
+
 ONBOARD_COMMANDS = frozenset({
     "saldo", "daily", "pagar", "coinflip", "dado", "slots", "roleta",
     "highlow", "21", "cartaalta", "apostar", "level", "leaderboard",
@@ -23,6 +29,8 @@ def guild_mode(settings: Settings, guild_id: int | None) -> str:
 
 
 def command_allowed(settings: Settings, guild_id: int | None, command: str) -> bool:
+    if command.split(" ", 1)[0] in RETIRED_DISCORD_COMMANDS:
+        return False
     mode = guild_mode(settings, guild_id)
     return (
         mode == "legacy"

@@ -1,5 +1,6 @@
 #!/usr/bin/python3
 """Best-effort evidence that a healthy release consumed the current production env."""
+import grp
 import hashlib
 import os
 from pathlib import Path
@@ -26,13 +27,21 @@ def _metadata(info):
     return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
 
 
-def capture(env=ENV, uid=0):
+def capture(env=ENV, uid=0, config_gid=None):
     """Return a digest plus identity/metadata, never the env file's contents."""
-    with _open_dir(env.parent, uid) as directory:
+    if config_gid is None and env == ENV and uid == 0:
+        try:
+            config_gid = grp.getgrnam("ayla").gr_gid
+        except KeyError:
+            pass
+    with _open_dir(env.parent, uid, config_gid=config_gid) as directory:
         descriptor = os.open(env.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
         with os.fdopen(descriptor, "rb") as source:
             before = os.fstat(source.fileno())
-            if not _file_info(before, uid) or before.st_mode & 0o037:
+            if (
+                not _file_info(before, uid) or before.st_mode & 0o037
+                or (config_gid is not None and before.st_gid != config_gid)
+            ):
                 raise ValueError("unsafe production environment")
             digest = hashlib.file_digest(source, "sha256").hexdigest()
             after = os.fstat(source.fileno())
@@ -43,12 +52,18 @@ def capture(env=ENV, uid=0):
 
 
 class _open_dir:
-    def __init__(self, path, uid, mode=None):
-        self.path, self.uid, self.mode = path, uid, mode
+    def __init__(self, path, uid, mode=None, *, config_gid=None):
+        self.path, self.uid, self.mode, self.config_gid = path, uid, mode, config_gid
 
     def __enter__(self):
         self.fd = os.open(self.path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-        if not _secure_directory(os.fstat(self.fd), self.uid, mode=self.mode):
+        info = os.fstat(self.fd)
+        approved_config = (
+            self.config_gid is not None and stat.S_ISDIR(info.st_mode)
+            and info.st_uid == self.uid and info.st_gid == self.config_gid
+            and stat.S_IMODE(info.st_mode) == 0o2770
+        )
+        if not approved_config and not _secure_directory(info, self.uid, mode=self.mode):
             os.close(self.fd)
             raise ValueError("unsafe directory")
         return self.fd
@@ -57,7 +72,7 @@ class _open_dir:
         os.close(self.fd)
 
 
-def record(expected, env=ENV, state=STATE, uid=0):
+def record(expected, env=ENV, state=STATE, uid=0, config_gid=None):
     """Update only the observed prod.env baseline; caller must verify the exact live release."""
     if not re.fullmatch(r"[a-f0-9]{64}(?::[0-9]+){5}", expected):
         return False
@@ -66,7 +81,7 @@ def record(expected, env=ENV, state=STATE, uid=0):
         old = os.stat("prod.env", dir_fd=directory, follow_symlinks=False)
         if not _file_info(old, uid, mode=0o600):
             return False
-        if capture(env, uid) != expected:
+        if capture(env, uid, config_gid) != expected:
             return False
         name = ".prod.env-release." + secrets.token_hex(10)
         descriptor = os.open(
@@ -77,7 +92,7 @@ def record(expected, env=ENV, state=STATE, uid=0):
                 output.write(digest + "\n")
                 output.flush()
                 os.fsync(output.fileno())
-            if capture(env, uid) != expected:
+            if capture(env, uid, config_gid) != expected:
                 return False
             new_old = os.stat("prod.env", dir_fd=directory, follow_symlinks=False)
             if not _file_info(new_old, uid, mode=0o600) or _metadata(new_old) != _metadata(old):

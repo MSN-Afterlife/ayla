@@ -29,17 +29,27 @@ command_approved() {
     pinned=$(<"$state/approved-sha")
     [[ "$pinned" == "$sha" ]]
 }
+runtime_matches() {
+    local revision="$1" path live expected audio
+    path=$(/usr/bin/readlink -f /opt/ayla/prod/current) || return 1
+    live=$(/usr/bin/docker inspect --format '{{.Config.Image}} {{.State.Health.Status}}' ayla-prod-bot ayla-prod-site-api) || return 1
+    expected=$(printf '%s\n%s' "ayla-bot:prod-$revision healthy" "ayla-site-api:prod-$revision healthy")
+    audio=$(/usr/bin/docker inspect --format '{{.State.Health.Status}}' ayla-prod-lavalink) || return 1
+    [[ "$path" == "/opt/ayla/prod/releases/$revision" && "$live" == "$expected" && "$audio" == healthy ]]
+}
+acknowledge_env() {
+    if [[ -z "$env_fingerprint" ]] || ! runtime_matches "$sha"; then return 0; fi
+    if ! "$receipt_helper" record "$env_fingerprint"; then
+        echo 'Production env receipt not recorded; the watcher will check again.' >&2
+    fi
+}
 case "$verb" in
     status)
         if [[ -f "$superseded" ]]; then printf '%s\n' RELEASE_SUPERSEDED; exit 0; fi
         read_status=$(/usr/bin/systemctl show --property=ActiveState --value "$unit")
         case "$read_status" in
             active)
-                path=$(/usr/bin/readlink -f /opt/ayla/prod/current || true)
-                live=$(/usr/bin/docker inspect --format '{{.Config.Image}} {{.State.Health.Status}}' ayla-prod-bot ayla-prod-site-api 2>/dev/null || true)
-                expected=$(printf '%s\n%s' "ayla-bot:prod-$sha healthy" "ayla-site-api:prod-$sha healthy")
-                audio=$(/usr/bin/docker inspect --format '{{.State.Health.Status}}' ayla-prod-lavalink 2>/dev/null || true)
-                if [[ -f "$request" && "$path" == "/opt/ayla/prod/releases/$sha" && "$live" == "$expected" && "$audio" == healthy ]]; then
+                if [[ -f "$request" ]] && runtime_matches "$sha" 2>/dev/null; then
                     printf '%s\n' RELEASE_SUCCEEDED
                 else
                     printf '%s\n' RELEASE_FAILED
@@ -94,10 +104,7 @@ case "$verb" in
                 active_path=$(/usr/bin/readlink -f /opt/ayla/prod/current) || exit 74
                 active_sha=${active_path##*/}
                 [[ "$active_sha" =~ ^[a-f0-9]{40}$ && "$active_path" == "/opt/ayla/prod/releases/$active_sha" ]] || exit 74
-                baseline=$(/usr/bin/docker inspect --format '{{.Config.Image}} {{.State.Health.Status}}' ayla-prod-bot ayla-prod-site-api) || exit 74
-                expected=$(printf '%s\n%s' "ayla-bot:prod-$active_sha healthy" "ayla-site-api:prod-$active_sha healthy")
-                audio=$(/usr/bin/docker inspect --format '{{.State.Health.Status}}' ayla-prod-lavalink) || exit 74
-                if [[ "$baseline" != "$expected" || "$audio" != healthy ]]; then
+                if ! runtime_matches "$active_sha"; then
                     echo 'Automatic activation requires a healthy, consistent current release.' >&2
                     exit 74
                 fi
@@ -105,6 +112,12 @@ case "$verb" in
             deploy|'') command_approved || exit 77 ;;
             *) exit 77 ;;
         esac
+        receipt_helper=/usr/local/libexec/ayla-env-receipt
+        env_fingerprint=
+        if [[ -x "$receipt_helper" && ! -L "$receipt_helper" ]] &&
+           [[ $(/usr/bin/stat -c '%u:%a' "$receipt_helper") == 0:700 ]]; then
+            env_fingerprint=$("$receipt_helper" capture) || env_fingerprint=
+        fi
         tmp=$(/usr/bin/mktemp -d /var/tmp/ayla-release.XXXXXXXX)
         export HOME="$tmp" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0
         archive="/tmp/ayla-$sha.tar.gz"
@@ -136,11 +149,13 @@ case "$verb" in
             result=0
             /usr/bin/bash /usr/local/libexec/ayla-release-engine prod "$sha" "$archive" --require-current-main || result=$?
             if [[ "$result" == 78 ]]; then : > "$superseded"; exit 0; fi
+            if [[ "$result" == 0 ]]; then acknowledge_env; fi
             exit "$result"
         fi
         command_approved || exit 77
         /usr/bin/rm -- "$state/approved-sha"
         /usr/bin/bash /usr/local/libexec/ayla-release-engine prod "$sha" "$archive"
+        acknowledge_env
         ;;
     *) exit 64 ;;
 esac

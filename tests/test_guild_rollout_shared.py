@@ -122,6 +122,25 @@ class SharedWalletRollout(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(card.await_args.args[1].xp, 200)
             self.assertEqual(card.await_args.args[2], "Rank global")
 
+    async def test_statusgeral_uses_current_server_administrator_only(self):
+        from discord.ext import commands
+
+        for guild_id in (OLD, EXISTING, NEW):
+            with self.subTest(guild=guild_id):
+                ctx = self.ctx("statusgeral", guild_id)
+                ctx.guild.member_count = 42
+                self.assertTrue(await ctx.command.can_run(ctx))
+                with patch.object(type(self.bot), "latency", 0.05):
+                    await ctx.command.callback(ctx)
+                fields = {field.name: field.value for field in ctx.send.await_args.kwargs["embed"].fields}
+                self.assertEqual(set(fields), {"Gateway", "Uptime", "Membros do servidor", "Prefixo"})
+                self.assertEqual(fields["Membros do servidor"], "`42`")
+                ctx.author.guild_permissions.administrator = False
+                with self.assertRaises(commands.MissingPermissions):
+                    await ctx.command.can_run(ctx)
+        for guild_id in (None, UNKNOWN):
+            self.assertFalse(await self.bot.can_run(self.ctx("statusgeral", guild_id)))
+
     async def test_sync_preserves_existing_and_limits_new_commands(self):
         with patch.object(type(self.bot), "guilds", [guild(OLD), guild(EXISTING), guild(NEW), guild(UNKNOWN)]), patch.object(self.bot.tree, "sync", AsyncMock(return_value=[])) as sync:
             await _sync_slash_commands(self.bot)

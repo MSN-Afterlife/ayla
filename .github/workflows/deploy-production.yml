@@ -3,6 +3,8 @@ name: Deploy production
 on:
   push:
     branches: [main]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
     inputs:
       operation:
@@ -18,14 +20,50 @@ on:
 
 permissions: {}
 
-concurrency:
-  group: ayla-production-deploy
-  cancel-in-progress: false
-
 jobs:
+  release-checks:
+    name: Ayla production readiness
+    if: github.event_name != 'workflow_dispatch' || inputs.operation != 'validate'
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Check out the exact event revision
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Validate release scripts and build the runtime
+        run: |
+          set -euo pipefail
+          bash -n deploy/contabo-release/ayla-release-gate
+          bash -n deploy/contabo-release/ayla-release-ssh
+          bash -n scripts/deploy-remote.sh
+          docker build --tag ayla-ci:test .
+      - name: Verify release safety, guild isolation, rank and wallet
+        run: |
+          set -euo pipefail
+          for suite in test_contabo_auto_release.py test_guild_rollout_shared.py; do
+            docker run --rm --network none --read-only --tmpfs /tmp:rw,nosuid,nodev,size=128m \
+              --mount "type=bind,src=$GITHUB_WORKSPACE/tests,dst=/app/tests,readonly" \
+              --mount "type=bind,src=$GITHUB_WORKSPACE/deploy,dst=/app/deploy,readonly" \
+              --entrypoint python3 -w /tmp -e PYTHONPATH=/app -e PYTHONDONTWRITEBYTECODE=1 ayla-ci:test \
+              -m unittest discover -s /app/tests -p "$suite" -v
+          done
+
   deploy:
     name: Deploy approved main revision through Contabo tunnel
-    if: github.repository == 'MSN-Afterlife/ayla' && github.ref == 'refs/heads/main'
+    needs: release-checks
+    if: >-
+      always() && !cancelled() &&
+      github.repository == 'MSN-Afterlife/ayla' && github.ref == 'refs/heads/main' &&
+      ((github.event_name == 'push' && needs.release-checks.result == 'success') ||
+      (github.event_name == 'workflow_dispatch' &&
+      ((inputs.operation == 'validate' && needs.release-checks.result == 'skipped') ||
+      (inputs.operation == 'deploy' && needs.release-checks.result == 'success'))))
+    concurrency:
+      group: ayla-production-deploy
+      cancel-in-progress: false
     runs-on: ubuntu-24.04
     timeout-minutes: 32
     environment: production

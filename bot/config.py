@@ -66,6 +66,8 @@ class Settings:
     site_directory_entry_id: str | None = None
     site_directory_invites_path: str = "data/site_directory_invites.json"
     site_admin_api_key: str | None = None
+    dashboard_read_api_key: str | None = None
+    dashboard_read_api_port: int | None = None
     primary_guild_id: int | None = None
     guild_onboard_ids: frozenset[int] = frozenset()
     guild_legacy_ids: frozenset[int] = frozenset()
@@ -182,6 +184,8 @@ def load_settings() -> Settings:
         site_directory_entry_id=os.getenv("SITE_DIRECTORY_ENTRY_ID"),
         site_directory_invites_path=os.getenv("SITE_DIRECTORY_INVITES_PATH", "data/site_directory_invites.json"),
         site_admin_api_key=os.getenv("SITE_ADMIN_API_KEY"),
+        dashboard_read_api_key=os.getenv("DASHBOARD_READ_API_KEY") or None,
+        dashboard_read_api_port=_load_optional_int("DASHBOARD_READ_API_PORT"),
         primary_guild_id=_load_optional_int("PRIMARY_GUILD_ID", "DISCORD_GUILD_ID"),
         guild_onboard_ids=_load_guild_ids("AYLA_ONBOARD_GUILD_IDS"),
         guild_legacy_ids=_load_guild_ids("AYLA_LEGACY_GUILD_IDS"),

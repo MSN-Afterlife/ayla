@@ -40,6 +40,7 @@ from bot.services.moderation_embed_config import ModerationEmbedConfigStore
 from bot.services.moderation_service import ModerationService
 from bot.services.staging_rbac import StagingRbacStore
 from bot.services.site_api import SiteApiServer
+from bot.services.dashboard_read_api import DashboardReadApi
 from bot.services.economy_write_gate import EconomyWriteGate
 from bot.services.lastfm_service import LastFmService
 from bot.services.lastfm_scrobble import LastFmScrobbler
@@ -97,6 +98,15 @@ class AylaBot(commands.Bot):
             directory_invite_lookup=self.fetch_invite,
             bot_user_id_provider=lambda: self.user.id if self.user else None,
         ) if settings.site_api_enabled else None
+        self._dashboard_read_api = None
+        key, port = settings.dashboard_read_api_key, settings.dashboard_read_api_port
+        if key and port is not None:
+            if key in (settings.site_admin_api_key, settings.site_api_key, settings.discord_token):
+                raise ValueError("Use uma credencial exclusiva para a API privada do dashboard.")
+            self._dashboard_read_api = DashboardReadApi(
+                key=key, port=port, is_ready=self.is_ready,
+                get_guild=self.get_guild, fetch_guild=self.fetch_guild,
+            )
 
     def _bot_site_info(self) -> dict:
         guild = self._select_primary_guild()
@@ -119,6 +129,9 @@ class AylaBot(commands.Bot):
     async def setup_hook(self) -> None:
         if self._site_api:
             await self._site_api.start()
+        dashboard_api = getattr(self, "_dashboard_read_api", None)
+        if dashboard_api:
+            await dashboard_api.start()
         music_service = getattr(self, "_music_service", None)
         if music_service:
             music_service.prepare_youtube_cookies()
@@ -181,6 +194,9 @@ class AylaBot(commands.Bot):
         music_service = getattr(self, "_music_service", None)
         if music_service:
             await music_service.close()
+        dashboard_api = getattr(self, "_dashboard_read_api", None)
+        if dashboard_api:
+            await dashboard_api.stop()
         if self._site_api:
             await self._site_api.stop()
         clickup_service = getattr(self, "_clickup_service", None)

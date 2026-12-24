@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 
 POLICY = 1
 PILOT_GUILD = 1472950966113276068
-LEVELS = tuple(25 * n * (n - 1) for n in range(1, 11))
+LEVELS = tuple(500 * n for n in range(1, 11))
 BRT = ZoneInfo("America/Sao_Paulo")
 # Ordered labels form the exact selectable tiers. SYS and TL are not scoreable.
 RULES = {
@@ -124,7 +124,7 @@ def score(code, tier, impact):
 
 
 def level_for(xp):
-    return max(n for n, threshold in enumerate(LEVELS, 1) if max(xp, 0) >= threshold)
+    return max((n for n, threshold in enumerate(LEVELS, 1) if xp >= threshold), default=0)
 
 
 def now():

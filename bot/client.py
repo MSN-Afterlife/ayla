@@ -122,7 +122,8 @@ class AylaBot(commands.Bot):
         music_service = getattr(self, "_music_service", None)
         if music_service:
             music_service.prepare_youtube_cookies()
-            await music_service.connect_lavalink()
+            if not await music_service.connect_lavalink():
+                music_service.start_lavalink_startup_recovery()
         self.loop.create_task(start_presence_rotation(self))
         if self._seasonal is not None and self._santa_task is None:
             self._santa_task = asyncio.create_task(self._watch_secret_santa())

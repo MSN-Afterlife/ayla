@@ -79,6 +79,7 @@ class Settings:
     youtube_cookies_path: str | None = None
     youtube_js_runtime_path: str = "node"
     lavalink_enabled: bool = False
+    lavalink_primary: bool = True
     lavalink_host: str = "lavalink"
     lavalink_port: int = 2333
     lavalink_uri: str = "http://lavalink:2333"
@@ -195,6 +196,7 @@ def load_settings() -> Settings:
         youtube_cookies_path=os.getenv("YOUTUBE_COOKIES_PATH"),
         youtube_js_runtime_path=os.getenv("YOUTUBE_JS_RUNTIME_PATH", "node"),
         lavalink_enabled=_load_bool("LAVALINK_ENABLED", False),
+        lavalink_primary=_load_bool("LAVALINK_PRIMARY", True),
         lavalink_host=os.getenv("LAVALINK_HOST", "lavalink"),
         lavalink_port=int(os.getenv("LAVALINK_PORT", "2333")),
         lavalink_uri=os.getenv("LAVALINK_URI", f"{'https' if _load_bool('LAVALINK_SECURE', False) else 'http'}://{os.getenv('LAVALINK_HOST', 'lavalink')}:{os.getenv('LAVALINK_PORT', '2333')}"),

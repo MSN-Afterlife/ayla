@@ -8,11 +8,17 @@ RETIRED_DISCORD_COMMANDS = frozenset({
 })
 
 
+# Local playback uses a distinct player per validated guild, not global admin state.
+ONBOARD_MUSIC_COMMANDS = frozenset({
+    "play", "pause", "resume", "skip", "stop", "queue", "nowplaying", "volume",
+    "repeat", "shuffle", "clear", "remove", "move", "seek", "forward", "rewind",
+})
+
 ONBOARD_COMMANDS = frozenset({
     "saldo", "daily", "pagar", "coinflip", "dado", "slots", "roleta",
     "highlow", "21", "cartaalta", "apostar", "level", "leaderboard",
     "levelglobal", "leaderboardglobal", "rankglobal", "rank",
-})
+}) | ONBOARD_MUSIC_COMMANDS
 DM_READ_COMMANDS = frozenset({"saldo", "levelglobal", "leaderboardglobal"})
 
 

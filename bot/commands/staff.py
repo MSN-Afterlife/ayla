@@ -1,14 +1,12 @@
 """Staff pilot commands: install only in the approved staging guild."""
 import asyncio
-from pathlib import Path
 import sqlite3
 
 import discord
 from discord import app_commands
 
-from bot.services.staff_points import BRT, RULES, StaffError, StaffStore, level_for, now
+from bot.services.staff_points import BRT, PILOT_GUILD, RULES, StaffError, StaffStore, level_for, now, staff_store_path
 
-PILOT_GUILD = 1472950966113276068
 TIERS = [app_commands.Choice(name=name,value=n) for n,name in enumerate(("Pequena", "Completa", "Complexa"),1)]
 IMPACTS = [app_commands.Choice(name=name,value=n) for n,name in ((0,"Sem bônus"),(5,"Efeito útil"),(10,"Efeito relevante"))]
 
@@ -16,7 +14,7 @@ IMPACTS = [app_commands.Choice(name=name,value=n) for n,name in ((0,"Sem bônus"
 def setup_staff_commands(bot, settings):
     if settings.environment != "staging":
         return
-    store = StaffStore(Path(settings.levels_database_path).with_name("staff_points_staging.sqlite3"))
+    store = StaffStore(staff_store_path(settings.levels_database_path))
     group = app_commands.Group(name="staff", description="Piloto de contribuições da staff")
 
     async def invoke(interaction, run, *, owner=False):
@@ -57,7 +55,7 @@ def setup_staff_commands(bot, settings):
         def run(g,m):
             if cargo.guild.id != g.id or cargo.is_default() or cargo.managed:
                 raise StaffError("Escolha um cargo comum deste servidor.")
-            store.set_role(g.id,codigo,cargo.id)
+            store.set_role(g.id,codigo,cargo.id,actor=m.id)
             return "Vínculo salvo para " + codigo.strip().upper() + "."
         await invoke(interaction,run,owner=True)
 
@@ -66,7 +64,7 @@ def setup_staff_commands(bot, settings):
         def run(g,m):
             if membro.bot or membro.guild.id != g.id:
                 raise StaffError("Escolha um membro humano deste servidor.")
-            store.set_reviewer(g.id,membro.id,habilitar)
+            store.set_reviewer(g.id,membro.id,habilitar,actor=m.id)
             return "Revisor habilitado." if habilitar else "Revisor removido."
         await invoke(interaction,run,owner=True)
 

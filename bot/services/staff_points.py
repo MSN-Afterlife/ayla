@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 
 
 POLICY = 1
+PILOT_GUILD = 1472950966113276068
 LEVELS = tuple(25 * n * (n - 1) for n in range(1, 11))
 BRT = ZoneInfo("America/Sao_Paulo")
 # Ordered labels form the exact selectable tiers. SYS and TL are not scoreable.
@@ -57,11 +58,33 @@ CREATE TABLE IF NOT EXISTS staff_ledger (
   CHECK((kind=1 AND delta>0) OR (kind=-1 AND delta<0))
 );
 CREATE INDEX IF NOT EXISTS staff_event_rank ON staff_event(guild,code,month,member);
+CREATE INDEX IF NOT EXISTS staff_event_history ON staff_event(guild,member,id);
+CREATE TABLE IF NOT EXISTS staff_config_audit (
+  id INTEGER PRIMARY KEY, guild INTEGER NOT NULL, actor INTEGER NOT NULL,
+  kind TEXT NOT NULL CHECK(kind IN ('role','reviewer')), target TEXT NOT NULL,
+  previous TEXT, current TEXT, created_at TEXT NOT NULL
+);
 """
 
 
 class StaffError(ValueError):
     """Safe message for the command caller."""
+
+
+class StaffForbidden(StaffError):
+    """Current authorization failed."""
+
+
+class StaffConflict(StaffError):
+    """An existing immutable record prevents the operation."""
+
+
+class StaffNotFound(StaffError):
+    """A record is absent in the authorized guild."""
+
+
+def staff_store_path(levels_database_path):
+    return Path(levels_database_path).with_name("staff_points_staging.sqlite3")
 
 
 def normalized_code(code):
@@ -147,7 +170,7 @@ class StaffStore:
         finally:
             db.close()
 
-    def set_role(self, guild, code, role):
+    def set_role(self, guild, code, role, *, actor=None):
         code = normalized_code(code)
         try:
             with self.connection(True) as db:
@@ -155,17 +178,29 @@ class StaffStore:
                 if before and before["role"] != role and db.execute(
                     "SELECT 1 FROM staff_event WHERE guild=? AND code=? LIMIT 1", (guild, code),
                 ).fetchone():
-                    raise StaffError("Cargo tem histórico. Preserve o ID até existir migração auditável.")
+                    raise StaffConflict("Cargo tem histórico. Preserve o ID até existir migração auditável.")
                 db.execute("INSERT INTO staff_role VALUES (?,?,?) ON CONFLICT(guild,code) DO UPDATE SET role=excluded.role", (guild, code, role))
+                if actor is not None and (not before or before["role"] != role):
+                    self._audit_config(db, guild, actor, "role", code, str(before["role"]) if before else None, str(role))
         except sqlite3.IntegrityError:
-            raise StaffError("Este cargo Discord já está ligado a outro código.") from None
+            raise StaffConflict("Este cargo Discord já está ligado a outro código.") from None
 
-    def set_reviewer(self, guild, member, enabled):
+    @staticmethod
+    def _audit_config(db, guild, actor, kind, target, previous, current):
+        db.execute(
+            "INSERT INTO staff_config_audit(guild,actor,kind,target,previous,current,created_at) VALUES (?,?,?,?,?,?,?)",
+            (guild, actor, kind, target, previous, current, now().isoformat()),
+        )
+
+    def set_reviewer(self, guild, member, enabled, *, actor=None):
         with self.connection(True) as db:
+            before = self._is_reviewer(db, guild, member)
             if enabled:
                 db.execute("INSERT OR IGNORE INTO staff_reviewer VALUES (?,?)", (guild, member))
             else:
                 db.execute("DELETE FROM staff_reviewer WHERE guild=? AND member=?", (guild, member))
+            if actor is not None and before != enabled:
+                self._audit_config(db, guild, actor, "reviewer", str(member), str(int(before)), str(int(enabled)))
 
     @staticmethod
     def _is_reviewer(db, guild, member):
@@ -173,7 +208,7 @@ class StaffStore:
 
     def _require_reviewer(self, db, guild, member):
         if not self._is_reviewer(db, guild, member):
-            raise StaffError("Seu usuário não está autorizado a revisar no piloto.")
+            raise StaffForbidden("Seu usuário não está autorizado a revisar no piloto.")
 
     def configured_roles(self, guild):
         with self.connection() as db:
@@ -188,12 +223,12 @@ class StaffStore:
         with self.connection(True) as db:
             row = db.execute("SELECT role FROM staff_role WHERE guild=? AND code=?", (guild, code)).fetchone()
             if not row or row["role"] not in role_ids or self._is_reviewer(db, guild, member):
-                raise StaffError("Cargo não configurado para você, ou sua função é somente de liderança.")
+                raise StaffForbidden("Cargo não configurado para você, ou sua função é somente de liderança.")
             old = db.execute("SELECT id,member,suggested FROM staff_event WHERE guild=? AND evidence=?", (guild, evidence)).fetchone()
             if old:
                 if old["member"] == member:
                     return old["id"], False, old["suggested"]
-                raise StaffError("A evidência já foi cadastrada neste servidor.")
+                raise StaffConflict("A evidência já foi cadastrada neste servidor.")
             cur = db.execute(
                 "INSERT INTO staff_event (guild,member,code,role,policy,evidence,detail,candidate,suggested,month,created_at) "
                 "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
@@ -214,7 +249,7 @@ class StaffStore:
             self._require_reviewer(db, guild, reviewer)
             row = db.execute("SELECT id,member,code,detail,evidence,candidate,suggested FROM staff_event WHERE guild=? AND id=?", (guild,event)).fetchone()
             if not row:
-                raise StaffError("Registro não encontrado neste servidor.")
+                raise StaffNotFound("Registro não encontrado neste servidor.")
             return row
 
     def review(self, guild, reviewer, event, tier, impact, reason, reject=False):
@@ -224,13 +259,13 @@ class StaffStore:
             self._require_reviewer(db, guild, reviewer)
             row = db.execute("SELECT member,code,policy FROM staff_event WHERE guild=? AND id=?", (guild,event)).fetchone()
             if not row:
-                raise StaffError("Registro não encontrado neste servidor.")
+                raise StaffNotFound("Registro não encontrado neste servidor.")
             if row["member"] == reviewer:
-                raise StaffError("Não é permitido revisar a própria entrega.")
+                raise StaffForbidden("Não é permitido revisar a própria entrega.")
             if db.execute("SELECT 1 FROM staff_review WHERE guild=? AND event=?", (guild,event)).fetchone():
-                raise StaffError("Esse registro já foi decidido.")
+                raise StaffConflict("Esse registro já foi decidido.")
             if row["policy"] != POLICY:
-                raise StaffError("Versão histórica indisponível; revisão suspensa.")
+                raise StaffConflict("Versão histórica indisponível; revisão suspensa.")
             points = 0 if reject else score(row["code"],tier,impact)
             db.execute("INSERT INTO staff_review VALUES (?,?,?,?,?,?)", (guild,event,reviewer,points,reason,at))
             if points:
@@ -246,8 +281,10 @@ class StaffStore:
                 "WHERE e.guild=? AND e.id=? AND NOT EXISTS(SELECT 1 FROM staff_ledger x WHERE x.guild=e.guild AND x.event=e.id AND x.kind=-1)",
                 (guild,event),
             ).fetchone()
-            if not row or row["member"] == reviewer:
-                raise StaffError("Sem crédito elegível para estorno neste servidor.")
+            if not row:
+                raise StaffConflict("Sem crédito elegível para estorno neste servidor.")
+            if row["member"] == reviewer:
+                raise StaffForbidden("Sem crédito elegível para estorno neste servidor.")
             db.execute("INSERT INTO staff_ledger VALUES (?,?, -1,?,?,?,?)", (guild,event,-row["delta"],reviewer,reason,now().isoformat()))
             return row["delta"]
 

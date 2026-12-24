@@ -26,3 +26,7 @@ registro em Brasília; o nível N1 a N10 usa XP acumulado aprovado.
 Para remover o piloto, reverter sua mudança em develop e validar o
 workflow do staging. Discord remove o grupo na sincronização da guild.
 Preservar o banco separado, incluindo o histórico de revisão.
+
+Complemento posterior do piloto: [contrato privado do Vision 7](staff-dashboard-api.md).
+O servidor HTTP permanece desativado por padrão, requer infraestrutura privada
+exclusiva de staging e compartilha o mesmo ledger descrito acima.

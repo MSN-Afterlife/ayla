@@ -59,6 +59,9 @@ class Settings:
     site_api_port: int = 8090
     site_api_cors_origin: str = "*"
     site_api_key: str | None = None
+    staff_api_enabled: bool = False
+    staff_api_key: str | None = None
+    staff_api_port: int | None = None
     site_admin_api_key: str | None = None
     ayla_minecraft_internal_token: str | None = None
     migration_engine_base_url: str | None = None
@@ -123,9 +126,11 @@ def load_settings() -> Settings:
     if not token:
         raise RuntimeError("Configure DISCORD_TOKEN no arquivo .env antes de iniciar o bot.")
 
+    environment = os.getenv("AYLA_ENV", "production").strip().lower()
+    staff_api_enabled = environment == "staging" and _load_bool("AYLA_STAFF_API_ENABLED", False)
     return Settings(
         discord_token=token,
-        environment=os.getenv("AYLA_ENV", "production").strip().lower(),
+        environment=environment,
         chat_v2_enabled=os.getenv("CHAT_V2_ENABLED", "false").strip().lower() == "true",
         chat_v2_channel_ids=frozenset(
             int(value) for raw in os.getenv("CHAT_V2_CHANNEL_IDS", "").split(",")
@@ -183,6 +188,9 @@ def load_settings() -> Settings:
         site_api_port=int(os.getenv("SITE_API_PORT", os.getenv("PORT", "8090"))),
         site_api_cors_origin=os.getenv("SITE_API_CORS_ORIGIN", "*"),
         site_api_key=os.getenv("SITE_API_KEY"),
+        staff_api_enabled=staff_api_enabled,
+        staff_api_key=(os.getenv("AYLA_STAFF_API_KEY") or None) if staff_api_enabled else None,
+        staff_api_port=int(os.getenv("AYLA_STAFF_API_PORT")) if staff_api_enabled and os.getenv("AYLA_STAFF_API_PORT") else None,
         site_admin_api_key=os.getenv("SITE_ADMIN_API_KEY"),
         ayla_minecraft_internal_token=os.getenv("AYLA_MINECRAFT_INTERNAL_TOKEN"),
         migration_engine_base_url=os.getenv("MIGRATION_ENGINE_BASE_URL"),

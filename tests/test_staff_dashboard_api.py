@@ -120,8 +120,8 @@ class StaffDashboardApiTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(payload["assigned_codes"],["DEV"])
         self.assertEqual(len(payload["roles"]),17)
         self.assertEqual(sum(r["scoreable"] for r in payload["roles"]),15)
-        self.assertEqual(payload["levels"][-1],{"level":10,"xp":2250})
-        self.assertEqual(payload["progress"],[{"code":"DEV","xp":0,"level":1,"next_level_xp":50}])
+        self.assertEqual(payload["levels"][-1],{"level":10,"xp":5000})
+        self.assertEqual(payload["progress"],[{"code":"DEV","xp":0,"level":0,"next_level_xp":500}])
         self.assertEqual(payload["config"],None)
         self.assertEqual(payload["leadership"],[])
         # Same name and Administrator do not convey staff authority.
@@ -135,6 +135,21 @@ class StaffDashboardApiTest(unittest.IsolatedAsyncioTestCase):
         self.guild.add(MEMBER,[ROLE])
         self.guild.members[MEMBER].guild=FakeGuild(123456789012345678)
         await self.data("overview",403,MEMBER)
+
+    async def test_n1_requires_500_approved_xp_and_reversal_recalculates(self):
+        for i in range(12):
+            event = await self.register(n=i+1, tier=3)
+            await self.review(event["id"], tier=3, impact=10)
+        self.assertEqual((await self.data("overview"))["progress"],
+                         [{"code":"DEV","xp":480,"level":0,"next_level_xp":500}])
+        event = await self.register(n=13)
+        self.assertEqual((await self.data("overview"))["progress"][0]["level"], 0)
+        await self.review(event["id"])
+        self.assertEqual((await self.data("overview"))["progress"],
+                         [{"code":"DEV","xp":500,"level":1,"next_level_xp":1000}])
+        self.assertEqual((await self.data("rank",code="DEV",period="all"))["self"], {"xp":500,"level":1})
+        await self.data("reverse",actor=REVIEWER,event_id=event["id"],reason="Correção")
+        self.assertEqual((await self.data("overview"))["progress"][0]["level"], 0)
 
     async def test_private_key_body_limits_scope_and_indeterminate_discord(self):
         for key in (None,"x"*43):
@@ -182,7 +197,7 @@ class StaffDashboardApiTest(unittest.IsolatedAsyncioTestCase):
         await self.review(created["id"],status=409)
         self.assertEqual(self.store.balance(PILOT_GUILD,MEMBER,"DEV"),20)
         rank=await self.data("rank",actor=REVIEWER,code="DEV",period="all")
-        self.assertEqual(rank["entries"],[{"member_id":str(MEMBER),"xp":20,"level":1,"position":1}])
+        self.assertEqual(rank["entries"],[{"member_id":str(MEMBER),"xp":20,"level":0,"position":1}])
         self.assertEqual((await self.data("event",event_id=created["id"]))["event"]["points"],20)
         self.assertEqual(await self.data("reverse",actor=REVIEWER,event_id=created["id"],reason="Atribuição corrigida"),{"points":20})
         await self.data("reverse",409,REVIEWER,event_id=created["id"],reason="Repetido")
@@ -264,8 +279,8 @@ class StaffDashboardApiTest(unittest.IsolatedAsyncioTestCase):
             db.execute("UPDATE staff_event SET month=? WHERE guild=? AND id=?", ("2000-01",PILOT_GUILD,1))
         rank=await self.data("rank",code="DEV",period="monthly")
         self.assertEqual(rank["entries"][0]["xp"],40)
-        self.assertEqual(rank["entries"][0]["level"],2)
-        self.assertEqual(rank["self"],{"xp":80,"level":2})
+        self.assertEqual(rank["entries"][0]["level"],0)
+        self.assertEqual(rank["self"],{"xp":80,"level":0})
 
 
 class ConfigurationTest(unittest.TestCase):

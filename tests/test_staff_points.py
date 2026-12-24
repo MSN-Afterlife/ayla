@@ -23,11 +23,12 @@ def staff(tmp_path):
 
 
 def test_all_tiers_and_exactly_10_levels():
-    assert LEVELS == (0,50,150,300,500,750,1050,1400,1800,2250)
+    assert LEVELS == (500,1000,1500,2000,2500,3000,3500,4000,4500,5000)
     for n, limit in enumerate(LEVELS,1):
         assert level_for(limit) == n
-        if n > 1:
-            assert level_for(limit-1) == n-1
+        assert level_for(limit-1) == n-1
+    assert level_for(0) == 0
+    assert level_for(-1) == 0
     assert level_for(99999) == 10
     assert len(RULES) == 15
     assert score("DEV",3,10) == 40

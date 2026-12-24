@@ -9,9 +9,10 @@ para registro, revisão, estorno e ranking. A guild do piloto é estritamente
 `1472950966113276068` e o processo deve estar com `AYLA_ENV=staging`. Nenhuma
 nova rota é adicionada à Site API pública nem aos comandos da produção.
 
-As regras atuais (`POLICY=1`) são imutáveis: 15 cargos pontuáveis, 17 cargos
-no catálogo (SYS e TL sem pontuação); níveis N1–N10 com XP acumulado de
-0/50/150/300/500/750/1050/1400/1800/2250. As faixas são 5/15/30, mas apenas
+As regras de pontuação (`POLICY=1`) são imutáveis: 15 cargos pontuáveis, 17 cargos
+no catálogo (SYS e TL sem pontuação). A progressão tem dez níveis conquistáveis
+(N1–N10), com 500 XP cumulativos por nível (500–5.000); N0 indica menos de 500 XP.
+O saldo de XP do ledger não muda. As faixas são 5/15/30, mas apenas
 as faixas previstas em cada cargo estão habilitadas. Impacto 0/5/10, positivo
 somente com revisão humana, confirmação explícita da evidência e justificativa.
 O registro manual apenas sugere a base, sem pontuar. Aprovar ou rejeitar uma

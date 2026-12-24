@@ -255,15 +255,19 @@ class GuildMusicPlayer:
 
     async def skip(self, voice_client: discord.VoiceClient) -> None:
         async with self._advance_lock:
-            if not _voice_is_playing(voice_client) and not _voice_is_paused(voice_client):
-                raise MusicError("Nao tem nenhuma musica tocando agora.")
-            if _is_lavalink_voice(voice_client):
-                self._cancel_lavalink_reconnect_watchdog()
-                self._autoplay_suppressed_once = True
-                await voice_client.skip(force=True)
-            else:
-                self._autoplay_suppressed_once = True
-                voice_client.stop()
+            await self._skip_impl(voice_client)
+
+    async def _skip_impl(self, voice_client: discord.VoiceClient) -> None:
+        """Called with _advance_lock held, including a validated dashboard control."""
+        if not _voice_is_playing(voice_client) and not _voice_is_paused(voice_client):
+            raise MusicError("Nao tem nenhuma musica tocando agora.")
+        if _is_lavalink_voice(voice_client):
+            self._cancel_lavalink_reconnect_watchdog()
+            self._autoplay_suppressed_once = True
+            await voice_client.skip(force=True)
+        else:
+            self._autoplay_suppressed_once = True
+            voice_client.stop()
 
     async def seek(self, voice_client: discord.VoiceClient, seconds: int) -> None:
         async with self._advance_lock:
@@ -351,6 +355,20 @@ class GuildMusicPlayer:
         if _is_lavalink_voice(self._voice_client):
             asyncio.create_task(self._voice_client.set_volume(percent))
         return percent
+
+    async def set_volume_confirmed(self, percent: int, voice_client) -> int:
+        """Dashboard only: await the backend before reporting a successful write."""
+        if type(percent) is not int or not 0 <= percent <= 200:
+            raise MusicError("Use um volume entre 0 e 200.")
+        if voice_client is not self._voice_client:
+            raise MusicError("Conexao de voz mudou.")
+        if _is_lavalink_voice(voice_client):
+            await voice_client.set_volume(percent)
+            self._volume = percent / 100
+            if self._source:
+                self._source.volume = self._volume
+            return percent
+        return self.set_volume(percent)
 
     def set_repeat(self, mode: RepeatMode) -> RepeatMode:
         self._repeat = mode
@@ -940,6 +958,10 @@ class MusicService:
         if guild_id not in self._players:
             self._players[guild_id] = GuildMusicPlayer(self._bot, guild_id)
         return self._players[guild_id]
+
+    def existing_player_for(self, guild_id: int) -> GuildMusicPlayer | None:
+        """Status checks must never create an idle player."""
+        return self._players.get(guild_id)
 
     async def close(self) -> None:
         await self._spotify.close()

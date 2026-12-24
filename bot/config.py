@@ -62,6 +62,11 @@ class Settings:
     staff_api_enabled: bool = False
     staff_api_key: str | None = None
     staff_api_port: int | None = None
+    miniplayer_api_enabled: bool = False
+    miniplayer_api_key: str | None = None
+    miniplayer_guild_id: int | None = None
+    onboarding_api_enabled: bool = False
+    onboarding_api_key: str | None = None
     site_admin_api_key: str | None = None
     ayla_minecraft_internal_token: str | None = None
     migration_engine_base_url: str | None = None
@@ -128,6 +133,8 @@ def load_settings() -> Settings:
 
     environment = os.getenv("AYLA_ENV", "production").strip().lower()
     staff_api_enabled = environment == "staging" and _load_bool("AYLA_STAFF_API_ENABLED", False)
+    miniplayer_api_enabled = staff_api_enabled and _load_bool("AYLA_MINIPLAYER_API_ENABLED", False)
+    onboarding_api_enabled = staff_api_enabled and _load_bool("AYLA_ONBOARDING_API_ENABLED", False)
     return Settings(
         discord_token=token,
         environment=environment,
@@ -189,6 +196,11 @@ def load_settings() -> Settings:
         site_api_cors_origin=os.getenv("SITE_API_CORS_ORIGIN", "*"),
         site_api_key=os.getenv("SITE_API_KEY"),
         staff_api_enabled=staff_api_enabled,
+        miniplayer_api_enabled=miniplayer_api_enabled,
+        miniplayer_api_key=(os.getenv("AYLA_MINIPLAYER_API_KEY") or None) if miniplayer_api_enabled else None,
+        miniplayer_guild_id=int(os.getenv("AYLA_MINIPLAYER_GUILD_ID")) if miniplayer_api_enabled and os.getenv("AYLA_MINIPLAYER_GUILD_ID") else None,
+        onboarding_api_enabled=onboarding_api_enabled,
+        onboarding_api_key=(os.getenv("AYLA_ONBOARDING_API_KEY") or None) if onboarding_api_enabled else None,
         staff_api_key=(os.getenv("AYLA_STAFF_API_KEY") or None) if staff_api_enabled else None,
         staff_api_port=int(os.getenv("AYLA_STAFF_API_PORT")) if staff_api_enabled and os.getenv("AYLA_STAFF_API_PORT") else None,
         site_admin_api_key=os.getenv("SITE_ADMIN_API_KEY"),

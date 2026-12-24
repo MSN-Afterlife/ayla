@@ -355,7 +355,7 @@ class StaffDashboard:
 
 
 class StaffApi:
-    def __init__(self, *, environment, key, port, store, is_ready, get_guild, fetch_guild):
+    def __init__(self, *, environment, key, port, store, is_ready, get_guild, fetch_guild, onboarding=None, miniplayer_api=None):
         if environment != "staging":
             raise ValueError("A API staff é exclusiva do staging.")
         if not isinstance(key, str) or KEY.fullmatch(key) is None:
@@ -365,6 +365,8 @@ class StaffApi:
         self._key, self._port = key, port
         self._ready, self._get_guild, self._fetch_guild = is_ready, get_guild, fetch_guild
         self._dashboard = StaffDashboard(store)
+        self._onboarding = onboarding
+        self._miniplayer_api = miniplayer_api
         self._runner = None
         self._concurrency = asyncio.Semaphore(4)
 
@@ -375,6 +377,10 @@ class StaffApi:
             async def call(request, route=route):
                 return await self._handle(request, route)
             app.router.add_post(PREFIX + "/" + route, call)
+        if self._onboarding is not None:
+            self._onboarding.mount(app)
+        if self._miniplayer_api is not None:
+            self._miniplayer_api.mount(app)
         return app
 
     async def start(self):
@@ -496,6 +502,11 @@ def build_staff_api(settings, bot):
         raise ValueError("Use uma credencial exclusiva para a API staff.")
     if settings.staff_api_port == settings.site_api_port:
         raise ValueError("A API staff requer uma porta separada da API do site.")
+    store = StaffStore(staff_store_path(settings.levels_database_path))
+    from bot.services.onboarding import build_onboarding
+    onboarding = build_onboarding(settings,bot,store)
+    from bot.services.miniplayer_api import build_miniplayer_api
+    miniplayer_api = build_miniplayer_api(settings,bot)
     return StaffApi(environment=settings.environment,key=key,port=settings.staff_api_port,
-                    store=StaffStore(staff_store_path(settings.levels_database_path)),
+                    store=store,onboarding=onboarding,miniplayer_api=miniplayer_api,
                     is_ready=bot.is_ready,get_guild=bot.get_guild,fetch_guild=bot.fetch_guild)

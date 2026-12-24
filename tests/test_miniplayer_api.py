@@ -1,4 +1,5 @@
 import asyncio
+from functools import wraps
 from types import SimpleNamespace as NS
 
 import pytest
@@ -7,6 +8,14 @@ from aiohttp.test_utils import TestClient, TestServer
 from bot.config import Settings
 from bot.services.miniplayer_api import MiniplayerApi, PILOT_GUILD, PREFIX, build_miniplayer_api
 from bot.services.music_player import GuildMusicPlayer, Track
+
+def run_async(fn):
+    # The repository CI installs pytest, not pytest-asyncio.
+    @wraps(fn)
+    def wrapped(*args, **kwargs):
+        return asyncio.run(fn(*args, **kwargs))
+    return wrapped
+
 
 KEY = "A" * 43
 ACTOR = 111111111111111111
@@ -78,7 +87,7 @@ def test_feature_is_staging_only_default_off_requires_dedicated_credentials():
             build_miniplayer_api(Settings(**(cfg|bad)),bot)
 
 
-@pytest.mark.asyncio
+@run_async
 async def test_status_has_only_non_media_metadata_and_read_never_fetches_discord():
     f=Fixture()
     async with TestClient(TestServer(f.api.create_app())) as c:
@@ -104,7 +113,7 @@ async def test_status_has_only_non_media_metadata_and_read_never_fetches_discord
             restore()
 
 
-@pytest.mark.asyncio
+@run_async
 async def test_controls_current_track_only_with_fresh_membership_and_no_retry_after_skip():
     f=Fixture()
     async with TestClient(TestServer(f.api.create_app())) as c:
@@ -135,7 +144,7 @@ async def test_controls_current_track_only_with_fresh_membership_and_no_retry_af
         assert f.fetch_count>=5
 
 
-@pytest.mark.asyncio
+@run_async
 async def test_parse_denies_forged_credentials_wrong_scope_ambiguous_and_invalid_values():
     f=Fixture()
     async with TestClient(TestServer(f.api.create_app())) as c:
@@ -156,7 +165,7 @@ async def test_parse_denies_forged_credentials_wrong_scope_ambiguous_and_invalid
         assert (await c.get(PREFIX+"/status")).status==405
 
 
-@pytest.mark.asyncio
+@run_async
 async def test_member_moves_during_control_wait_and_lavalink_volume_failure(monkeypatch):
     f=Fixture()
     async with TestClient(TestServer(f.api.create_app())) as c:
@@ -179,7 +188,7 @@ async def test_member_moves_during_control_wait_and_lavalink_volume_failure(monk
     assert await f.player.set_volume_confirmed(105,f.voice)==105 and f.player.volume_percent==105
 
 
-@pytest.mark.asyncio
+@run_async
 async def test_shared_listener_routes_still_require_separate_bearer(tmp_path):
     from bot.services.staff_dashboard_api import StaffApi
     from bot.services.staff_points import StaffStore

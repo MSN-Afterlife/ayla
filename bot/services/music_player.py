@@ -877,6 +877,7 @@ class MusicService:
         self._voice_locks: dict[int, asyncio.Lock] = {}
         self._lavalink_connected = False
         self._lavalink_ready_event = asyncio.Event()
+        self._lavalink_startup_recovery: asyncio.Task | None = None
         self._youtube_cookies_runtime_path: Path | None = None
         self._youtube_cookies_source_signature: tuple[int, int] | None = None
         self._ytdlp = YtdlpProvider(self)
@@ -936,12 +937,30 @@ class MusicService:
         logger.warning("[MUSIC] Lavalink unavailable after %s attempt(s): %s", attempts, _safe_error(last_error or RuntimeError("unknown error")))
         return False
 
+    def start_lavalink_startup_recovery(self) -> None:
+        """Keep retrying a failed initial connection without blocking Discord startup."""
+        if not (self._settings.lavalink_enabled and self._settings.lavalink_reconnect and self._settings.lavalink_password and wavelink):
+            return
+        if self.lavalink_available or (self._lavalink_startup_recovery and not self._lavalink_startup_recovery.done()):
+            return
+        self._lavalink_startup_recovery = asyncio.create_task(self._retry_lavalink_startup())
+
+    async def _retry_lavalink_startup(self) -> None:
+        while not self.lavalink_available:
+            await asyncio.sleep(30)
+            if self.lavalink_available or await self.connect_lavalink():
+                return
+
     def player_for(self, guild_id: int) -> GuildMusicPlayer:
         if guild_id not in self._players:
             self._players[guild_id] = GuildMusicPlayer(self._bot, guild_id)
         return self._players[guild_id]
 
     async def close(self) -> None:
+        if self._lavalink_startup_recovery is not None:
+            self._lavalink_startup_recovery.cancel()
+            await asyncio.gather(self._lavalink_startup_recovery, return_exceptions=True)
+            self._lavalink_startup_recovery = None
         await self._spotify.close()
 
     def voice_lock_for(self, guild_id: int) -> asyncio.Lock:
@@ -988,6 +1007,20 @@ class MusicService:
         expected: SpotifyTrack | None = None,
     ) -> list[Track]:
         normalized_query = await self._normalize_query(query)
+        if self._settings.lavalink_primary and self.lavalink_available:
+            logger.info("[MUSIC] resolving with Lavalink (primary)")
+            try:
+                tracks = await self.resolve_with_lavalink(normalized_query, requested_by, requester_id)
+                self._validate_lavalink_match(tracks, expected)
+                return tracks
+            except (ProviderError, MusicError) as error:
+                logger.info("[MUSIC] Lavalink failed: %s", _safe_error(error))
+                if isinstance(error, ProviderError) and not error.recoverable:
+                    raise
+                try:
+                    return await self._ytdlp.resolve(normalized_query, requested_by, requester_id, expected=expected)
+                except (ProviderError, MusicError) as fallback_error:
+                    raise MusicError("Nao consegui carregar essa musica nos provedores disponiveis.") from fallback_error
         logger.info("[MUSIC] resolving with yt-dlp")
         try:
             return await self._ytdlp.resolve(normalized_query, requested_by, requester_id, expected=expected)
@@ -1001,18 +1034,20 @@ class MusicService:
             logger.info("[MUSIC] falling back to Lavalink")
             try:
                 fallback_tracks = await self.resolve_with_lavalink(normalized_query, requested_by, requester_id)
-                if expected and fallback_tracks:
-                    fallback = fallback_tracks[0]
-                    score = _spotify_match_score({
-                        "title": fallback.title,
-                        "artist": fallback.artist,
-                        "duration": fallback.duration,
-                    }, expected)
-                    if score < 0.35:
-                        raise ProviderError("Lavalink retornou uma faixa que nao corresponde aos metadados Spotify.")
+                self._validate_lavalink_match(fallback_tracks, expected)
                 return fallback_tracks
             except (ProviderError, MusicError) as fallback_error:
                 raise MusicError("Nao consegui carregar essa musica nos provedores disponiveis.") from fallback_error
+
+    @staticmethod
+    def _validate_lavalink_match(tracks: list[Track], expected: SpotifyTrack | None) -> None:
+        if not tracks:
+            raise ProviderError("Lavalink nao encontrou essa musica.")
+        if expected is not None:
+            track = tracks[0]
+            score = _spotify_match_score({"title": track.title, "artist": track.artist, "duration": track.duration}, expected)
+            if score < 0.35:
+                raise ProviderError("Lavalink retornou uma faixa que nao corresponde aos metadados Spotify.")
 
     async def _resolve_spotify_tracks(
         self,

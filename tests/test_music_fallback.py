@@ -1,3 +1,4 @@
+from dataclasses import replace
 import asyncio
 import os
 import shlex
@@ -17,11 +18,45 @@ from bot.services.spotify_service import SpotifyTrack
 class MusicFallbackTests(unittest.IsolatedAsyncioTestCase):
     def make_service(self):
         bot = SimpleNamespace(loop=asyncio.get_running_loop())
-        settings = Settings(discord_token="test", lavalink_enabled=True, lavalink_password="secret")
+        settings = Settings(discord_token="test", lavalink_enabled=True, lavalink_primary=False, lavalink_password="secret")
         service = MusicService(bot, settings)
         bot._music_service = service
         service._lavalink_connected = True
         return service
+
+    async def test_lavalink_primary_skips_legacy_resolver(self):
+        service = self.make_service()
+        service._settings = replace(service._settings, lavalink_primary=True)
+        track = Track("fixture", "https://example.test/audio", None, "user", provider="lavalink", provider_track=object())
+        with patch.object(service._lavalink, "resolve", new=AsyncMock(return_value=[track])) as lavalink, \
+             patch.object(service._ytdlp, "resolve", new=AsyncMock()) as legacy:
+            result = await service.resolve_tracks("fixture", "user")
+        self.assertIs(result[0], track)
+        lavalink.assert_awaited_once()
+        legacy.assert_not_awaited()
+
+    async def test_lavalink_primary_failure_only_falls_back_once(self):
+        service = self.make_service()
+        service._settings = replace(service._settings, lavalink_primary=True)
+        track = Track("fixture", "url", "stream", "user")
+        with patch.object(service._lavalink, "resolve", new=AsyncMock(side_effect=MusicError("offline"))) as lavalink, \
+             patch.object(service._ytdlp, "resolve", new=AsyncMock(return_value=[track])) as legacy:
+            self.assertEqual(await service.resolve_tracks("fixture", "user"), [track])
+        lavalink.assert_awaited_once()
+        legacy.assert_awaited_once()
+
+    async def test_startup_recovery_retries_without_duplicate_task(self):
+        service = self.make_service()
+        service._lavalink_connected = False
+        with patch("bot.services.music_player.asyncio.sleep", new=AsyncMock()), \
+             patch.object(service, "connect_lavalink", new=AsyncMock(side_effect=[False, True])) as connect:
+            service.start_lavalink_startup_recovery()
+            first = service._lavalink_startup_recovery
+            service.start_lavalink_startup_recovery()
+            self.assertIs(first, service._lavalink_startup_recovery)
+            await asyncio.wait_for(first, timeout=1)
+        self.assertEqual(connect.await_count, 2)
+        await service.close()
 
     async def test_ytdlp_success_does_not_call_lavalink(self):
         service = self.make_service()

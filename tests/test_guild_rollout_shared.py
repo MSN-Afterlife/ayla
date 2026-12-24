@@ -164,6 +164,21 @@ class SharedWalletRollout(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("dailyconfig", names(EXISTING))
         self.assertNotIn("rankglobal", names(OLD))
 
+    async def test_onboard_music_commands_are_local_and_admin_tools_stay_retired(self):
+        from bot.services.guild_rollout import ONBOARD_MUSIC_COMMANDS, command_allowed
+
+        for name in ONBOARD_MUSIC_COMMANDS:
+            self.assertTrue(command_allowed(self.settings, NEW, name), name)
+            self.assertFalse(command_allowed(self.settings, UNKNOWN, name), name)
+            self.assertFalse(command_allowed(self.settings, None, name), name)
+        for name in ("musiccheck", "statusgeral", "addmoney", "lyrics", "autoplay"):
+            self.assertFalse(command_allowed(self.settings, NEW, name), name)
+        self.assertTrue(await self.bot.can_run(self.ctx("p", NEW)))
+        self.assertFalse(await self.bot.can_run(self.ctx("p", UNKNOWN)))
+        with patch.object(type(self.bot), "guilds", [guild(OLD), guild(EXISTING), guild(NEW), guild(UNKNOWN)]), patch.object(self.bot.tree, "sync", AsyncMock(return_value=[])):
+            await _sync_slash_commands(self.bot)
+        self.assertTrue(ONBOARD_MUSIC_COMMANDS <= {c.name for c in self.bot.tree.get_commands(guild=guild(NEW))})
+
     async def test_primary_lookup_and_internal_stats_fail_closed(self):
         with patch.object(self.bot, "get_guild", return_value=guild(NEW)):
             self.assertIsNone(self.bot._select_primary_guild())

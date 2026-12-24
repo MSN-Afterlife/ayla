@@ -301,3 +301,20 @@ class ConfigurationTest(unittest.TestCase):
             api=build_staff_api(configured,bot)
             self.assertEqual(api._dashboard.store.path,staff_store_path(configured.levels_database_path))
             self.assertFalse(api._dashboard.store.path.exists())
+
+    def test_both_optional_modules_mount_distinct_paths_and_keys(self):
+        bot=SimpleNamespace(is_ready=lambda:False,get_guild=lambda _id:None,fetch_guild=None)
+        with TemporaryDirectory() as tmp:
+            settings=Settings(discord_token="other-credential",environment="staging",
+                staff_api_enabled=True,staff_api_key=KEY,staff_api_port=8093,
+                onboarding_api_enabled=True,onboarding_api_key="o"*43,
+                miniplayer_api_enabled=True,miniplayer_api_key="m"*43,miniplayer_guild_id=PILOT_GUILD,
+                levels_database_path=str(Path(tmp)/"levels.sqlite3"))
+            api=build_staff_api(settings,bot)
+            paths={route.resource.canonical for route in api.create_app().router.routes()}
+            self.assertIn("/internal/v1/onboarding/preview",paths)
+            self.assertIn("/internal/v1/onboarding/apply",paths)
+            self.assertIn("/internal/v1/miniplayer/status",paths)
+            self.assertIn("/internal/v1/miniplayer/control",paths)
+            with self.assertRaises(ValueError):
+                build_staff_api(replace(settings,miniplayer_api_key=settings.onboarding_api_key),bot)

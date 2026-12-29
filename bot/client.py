@@ -39,6 +39,7 @@ from bot.services.chat_config import ChatConfigStore
 from bot.services.minecraft_identity import MinecraftIdentityStore
 from bot.services.staging_rbac import StagingRbacStore
 from bot.services.site_api import SiteApiServer
+from bot.services.dashboard_read_api import build_dashboard_read_api
 from bot.services.staff_dashboard_api import build_staff_api
 from bot.services.economy_write_gate import EconomyWriteGate
 from bot.services.lastfm_service import LastFmService
@@ -71,6 +72,7 @@ class AylaBot(commands.Bot):
             seasonal=self._seasonal,
             seasonal_guild_provider=self._seasonal_guild,
         ) if settings.site_api_enabled else None
+        self._dashboard_read_api = build_dashboard_read_api(settings, self)
         self._staff_api = build_staff_api(settings, self)
 
     def _seasonal_guild(self) -> discord.Guild | None:
@@ -80,6 +82,9 @@ class AylaBot(commands.Bot):
     async def setup_hook(self) -> None:
         if self._site_api:
             await self._site_api.start()
+        dashboard_api = getattr(self, "_dashboard_read_api", None)
+        if dashboard_api:
+            await dashboard_api.start()
         staff_api = getattr(self, "_staff_api", None)
         if staff_api:
             await staff_api.start()
@@ -145,6 +150,9 @@ class AylaBot(commands.Bot):
         music_service = getattr(self, "_music_service", None)
         if music_service:
             await music_service.close()
+        dashboard_api = getattr(self, "_dashboard_read_api", None)
+        if dashboard_api:
+            await dashboard_api.stop()
         staff_api = getattr(self, "_staff_api", None)
         if staff_api:
             await staff_api.stop()

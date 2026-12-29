@@ -59,6 +59,9 @@ class Settings:
     site_api_port: int = 8090
     site_api_cors_origin: str = "*"
     site_api_key: str | None = None
+    dashboard_read_api_enabled: bool = False
+    dashboard_read_api_key: str | None = None
+    dashboard_read_api_port: int | None = None
     staff_api_enabled: bool = False
     staff_api_key: str | None = None
     staff_api_port: int | None = None
@@ -132,6 +135,7 @@ def load_settings() -> Settings:
         raise RuntimeError("Configure DISCORD_TOKEN no arquivo .env antes de iniciar o bot.")
 
     environment = os.getenv("AYLA_ENV", "production").strip().lower()
+    dashboard_read_api_enabled = environment == "staging" and _load_bool("AYLA_DASHBOARD_READ_API_ENABLED", False)
     staff_api_enabled = environment == "staging" and _load_bool("AYLA_STAFF_API_ENABLED", False)
     miniplayer_api_enabled = staff_api_enabled and _load_bool("AYLA_MINIPLAYER_API_ENABLED", False)
     onboarding_api_enabled = staff_api_enabled and _load_bool("AYLA_ONBOARDING_API_ENABLED", False)
@@ -195,6 +199,9 @@ def load_settings() -> Settings:
         site_api_port=int(os.getenv("SITE_API_PORT", os.getenv("PORT", "8090"))),
         site_api_cors_origin=os.getenv("SITE_API_CORS_ORIGIN", "*"),
         site_api_key=os.getenv("SITE_API_KEY"),
+        dashboard_read_api_enabled=dashboard_read_api_enabled,
+        dashboard_read_api_key=(os.getenv("DASHBOARD_READ_API_KEY") or None) if dashboard_read_api_enabled else None,
+        dashboard_read_api_port=int(os.getenv("DASHBOARD_READ_API_PORT")) if dashboard_read_api_enabled and os.getenv("DASHBOARD_READ_API_PORT") else None,
         staff_api_enabled=staff_api_enabled,
         miniplayer_api_enabled=miniplayer_api_enabled,
         miniplayer_api_key=(os.getenv("AYLA_MINIPLAYER_API_KEY") or None) if miniplayer_api_enabled else None,
